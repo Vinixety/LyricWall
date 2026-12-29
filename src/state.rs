@@ -16,11 +16,17 @@ pub struct Prefs {
     pub guess: bool,
     /// "Start with Windows" was switched on once. After that it is up to the user.
     pub start_set: bool,
+    /// Follow Spotify's sound: the beat, and when words are sung.
+    pub hear: bool,
+    /// The desk with the record player instead of the moving lyrics.
+    pub study: bool,
+    /// Look for new versions once a day.
+    pub update: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { show: Show::All, offset: 0.0, guess: true, start_set: false }
+        Prefs { show: Show::All, offset: 0.0, guess: true, start_set: false, hear: true, study: false, update: true }
     }
 }
 
@@ -59,6 +65,8 @@ pub struct State {
     pub clock: Clock,
     pub palette: Palette,
     pub art_id: u64,
+    /// The cover itself and the song it belongs to, for study mode.
+    pub cover: Option<(u64, Arc<crate::art::Image>)>,
     pub song: Arc<Song>,
     /// The lyrics as plain lines, for timing them by hand.
     pub lines: Arc<Vec<String>>,
@@ -86,6 +94,13 @@ pub struct Shared {
 }
 
 impl State {
+    /// New colours, and the cover they came from (if there is one) for song `track`.
+    pub fn paint(&mut self, p: Palette, art: u64, cover: Option<crate::art::Image>, track: u64) {
+        self.palette = p;
+        self.art_id = art;
+        self.cover = Some((track, Arc::new(cover.unwrap_or_else(|| crate::art::stand_in(&p)))));
+    }
+
     pub fn set_song(&mut self, song: Song) {
         self.song = Arc::new(song);
         self.song_id += 1;
@@ -104,6 +119,7 @@ impl Shared {
                 clock: Clock::default(),
                 palette: crate::art::invented(3),
                 art_id: 0,
+                cover: None,
                 song: Arc::default(),
                 lines: Arc::default(),
                 reload: 0,

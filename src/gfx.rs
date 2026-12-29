@@ -1,7 +1,10 @@
 //! Direct3D 11 renderer.
 
+use crate::art::Image;
 use crate::raster::Shape;
 use crate::scene::{self, Face, Fill, Palette, Quad, Sprite, Sprites, Stage, View};
+use crate::sound::Sound;
+use crate::study::{self, Page};
 use crate::styles::Plan;
 use crate::text::{draw_shape, Bitmap, Fonts};
 use std::collections::HashMap;
@@ -36,6 +39,80 @@ struct QuadCb {
 struct BackCb {
     misc: [f32; 4],
     flow: [[f32; 4]; 5],
+    more: [f32; 4],
+    rim: [[f32; 4]; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RoomCb {
+    crop: [f32; 4],
+    bare: [f32; 4],
+    shadow: [f32; 4],
+    arm: [f32; 4],
+    disc: [[f32; 4]; 3],
+    swing: [[f32; 4]; 3],
+    fall: [[f32; 4]; 3],
+    spin: [f32; 4],
+    more: [f32; 4],
+    card: [[[f32; 4]; 3]; study::CARDS],
+    look: [[f32; 4]; study::CARDS],
+    wide: [[f32; 4]; study::CARDS],
+}
+
+/// The pictures of one room, and where the smaller ones were cut out (left, top, width,
+/// height in parts of the whole picture; printed by tools/room/pack.py).
+struct Pictures {
+    files: [&'static [u8]; 5],
+    bare: [f32; 4],
+    shadow: [f32; 4],
+    arm: [f32; 4],
+}
+
+macro_rules! pictures {
+    ($name:literal, $bare:expr, $shadow:expr, $arm:expr) => {
+        Pictures {
+            files: [
+                include_bytes!(concat!("../assets/room/", $name, ".jpg")),
+                include_bytes!(concat!("../assets/room/", $name, "_bare.jpg")),
+                include_bytes!(concat!("../assets/room/", $name, "_light.jpg")),
+                include_bytes!(concat!("../assets/room/", $name, "_shadow.png")),
+                include_bytes!(concat!("../assets/room/", $name, "_arm.png")),
+            ],
+            bare: $bare,
+            shadow: $shadow,
+            arm: $arm,
+        }
+    };
+}
+static WIDE: Pictures = pictures!("wide", [0.156977, 0.302778, 0.200000, 0.544444], [0.391860, 0.583333, 0.258140, 0.311111], [0.524419, 0.544444, 0.103488, 0.169444]);
+static TALL: Pictures = pictures!("tall", [0.0, 0.4, 0.688889, 0.315625], [0.144444, 0.653125, 0.744444, 0.232813], [0.536111, 0.635938, 0.302778, 0.125]);
+
+/// Covers are kept at this size.
+const COVER: usize = 640;
+
+/// Study mode's own things on the graphics card. Only there while it is on.
+#[derive(Default)]
+struct Desk {
+    /// Wide and tall; loaded when a screen needs them.
+    rooms: [Option<[ID3D11ShaderResourceView; 5]>; 2],
+    covers: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    /// Which cover is at which place in the stack.
+    held: [Option<(u32, u64)>; study::CARDS],
+}
+
+/// One moment of study mode.
+pub struct Moment<'a> {
+    pub pages: &'a [Page],
+    pub pos: f64,
+    pub clock: f64,
+    /// How far through the song, 0 to 1.
+    pub through: f32,
+    /// Angle of the record and how much it turned since the last frame.
+    pub spin: [f32; 2],
+    /// Covers of this session: number of the current one, of the oldest one that is
+    /// still kept, and how many seconds ago the current one arrived.
+    pub cover: Option<(u32, u32, f64)>,
 }
 
 struct Cached {
@@ -236,6 +313,9 @@ pub struct Renderer {
     ps_up: ID3D11PixelShader,
     cb_quad: ID3D11Buffer,
     cb_back: ID3D11Buffer,
+    cb_room: ID3D11Buffer,
+    ps_room: Option<ID3D11PixelShader>,
+    desk: Desk,
     blend: ID3D11BlendState,
     raster: ID3D11RasterizerState,
     samp: ID3D11SamplerState,
@@ -255,6 +335,7 @@ pub struct Frame<'a> {
     pub pos: f64,
     /// Seconds since start, for the background (keeps moving between songs).
     pub clock: f64,
+    pub sound: Sound,
 }
 
 impl Renderer {
@@ -338,6 +419,9 @@ impl Renderer {
                 ps_up: ps("ps_up")?,
                 cb_quad: buffer(&dev, std::mem::size_of::<QuadCb>())?,
                 cb_back: buffer(&dev, std::mem::size_of::<BackCb>())?,
+                cb_room: buffer(&dev, std::mem::size_of::<RoomCb>())?,
+                ps_room: None,
+                desk: Desk::default(),
                 blend: blend.unwrap(),
                 raster: raster.unwrap(),
                 samp: sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, 1)?,
@@ -425,16 +509,21 @@ impl Renderer {
     pub fn draw(&mut self, s: &Surface, f: &Frame) {
         let pal = self.colours(f.clock);
         let v = View { w: s.w as f32, h: s.h as f32 };
-        let mut st = Stage { v, t: f.pos, pal, sp: &mut self.store, out: Vec::new() };
+        let mut st = Stage { v, t: f.pos, pal, sp: &mut self.store, sound: f.sound, out: Vec::new() };
         let back = f.plan.draw(&mut st);
         let quads = st.out;
         // Peek a moment ahead and prepare one new texture per frame, so that big
         // words are ready before they are needed.
         self.peek = (self.peek + 1) % 4;
         self.store.budget = Some(1);
-        f.plan.draw(&mut Stage { v, t: f.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, out: Vec::new() });
+        f.plan.draw(&mut Stage { v, t: f.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound: f.sound, out: Vec::new() });
         self.store.budget = None;
-        let cb = BackCb { misc: [(f.clock % 100_000.0) as f32, v.w / v.h, back.fade, back.light], flow: back.colours };
+        let cb = BackCb {
+            misc: [(f.clock % 100_000.0) as f32, v.w / v.h, back.fade, back.light],
+            flow: back.colours,
+            more: [back.edge, back.shade, back.rim, f.sound.beat],
+            rim: [pal.trio[0], pal.trio[2]],
+        };
         unsafe {
             let c = &self.ctx;
             c.UpdateSubresource(&self.cb_back, 0, None, &cb as *const _ as *const c_void, 0, 0);
@@ -464,6 +553,166 @@ impl Renderer {
         }
     }
 
+    /// Gives study mode's pictures back.
+    pub fn leave_desk(&mut self) {
+        if self.desk.covers.is_some() {
+            self.desk = Desk::default();
+        }
+    }
+
+    /// Puts a cover on the graphics card. The oldest one makes room.
+    pub fn add_cover(&mut self, n: u32, art: u64, img: &Image) -> Result<()> {
+        self.stack()?;
+        let (t, v) = self.desk.covers.as_ref().unwrap();
+        let slot = n as usize % study::CARDS;
+        let px = square(img, COVER);
+        unsafe {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            t.GetDesc(&mut d);
+            let sub = slot as u32 * d.MipLevels;
+            self.ctx.UpdateSubresource(t, sub, None, px.as_ptr() as *const c_void, COVER as u32 * 4, 0);
+            self.ctx.GenerateMips(v);
+        }
+        self.desk.held[slot] = Some((n, art));
+        Ok(())
+    }
+
+    /// Is picture `art` there as cover number `n`?
+    pub fn holds(&self, n: u32, art: u64) -> bool {
+        self.desk.held[n as usize % study::CARDS] == Some((n, art))
+    }
+
+    fn has_cover(&self, n: u32) -> bool {
+        self.desk.held[n as usize % study::CARDS].is_some_and(|h| h.0 == n)
+    }
+
+    /// The stack of cover pictures.
+    fn stack(&mut self) -> Result<()> {
+        if self.desk.covers.is_none() {
+            let d = D3D11_TEXTURE2D_DESC {
+                Width: COVER as u32,
+                Height: COVER as u32,
+                MipLevels: 0,
+                ArraySize: study::CARDS as u32,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+                ..Default::default()
+            };
+            let (mut t, mut v) = (None, None);
+            unsafe {
+                self.dev.CreateTexture2D(&d, None, Some(&mut t))?;
+                self.dev.CreateShaderResourceView(t.as_ref().unwrap(), None, Some(&mut v))?;
+            }
+            self.desk.covers = Some((t.unwrap(), v.unwrap()));
+        }
+        Ok(())
+    }
+
+    /// Is the graphics card still there?
+    pub fn fine(&self) -> bool {
+        unsafe { self.dev.GetDeviceRemovedReason().is_ok() }
+    }
+
+    /// Everything study mode needs for a screen of this shape.
+    fn furnish(&mut self, tall: bool) -> Result<()> {
+        self.stack()?;
+        if self.ps_room.is_none() {
+            let (b, mut o) = (compile("ps_room", s!("ps_5_0"))?, None);
+            unsafe { self.dev.CreatePixelShader(&b, None, Some(&mut o))? };
+            self.ps_room = o;
+        }
+        if self.desk.rooms[tall as usize].is_none() {
+            let files = if tall { &TALL.files } else { &WIDE.files };
+            let mut views = Vec::new();
+            for f in files {
+                let mut img = crate::media::decode(f)?;
+                // See-through edges blend without dark or light seams this way.
+                for p in img.px.chunks_exact_mut(4).filter(|p| p[3] < 255) {
+                    let a = p[3] as u32;
+                    p[..3].iter_mut().for_each(|c| *c = (*c as u32 * a / 255) as u8);
+                }
+                views.push(picture(&self.dev, &img)?);
+            }
+            self.desk.rooms[tall as usize] = views.try_into().ok();
+        }
+        Ok(())
+    }
+
+    /// Draws the desk with the record player.
+    pub fn draw_study(&mut self, s: &Surface, m: &Moment) -> Result<()> {
+        let v = View { w: s.w as f32, h: s.h as f32 };
+        let room = study::room(v);
+        self.furnish(room.tall)?;
+        let pal = self.colours(m.clock);
+        let mut st = Stage { v, t: m.pos, pal, sp: &mut self.store, sound: Sound::default(), out: Vec::new() };
+        study::write(&mut st, m.pages);
+        let quads = st.out;
+        // Prepare the next words before they are needed.
+        self.peek = (self.peek + 1) % 4;
+        self.store.budget = Some(1);
+        let sound = Sound::default();
+        study::write(&mut Stage { v, t: m.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound, out: Vec::new() }, m.pages);
+        self.store.budget = None;
+
+        let cut = if room.tall { &TALL } else { &WIDE };
+        let rows = |m: study::Map| m.map(|r| [r[0], r[1], r[2], 0.0]);
+        let (cards, taken) = m.cover.map_or((vec![], 0.0), |(now, first, since)| study::covers(room, now, first, since));
+        let cards: Vec<_> = cards.into_iter().filter(|c| self.has_cover(c.cover)).take(study::CARDS).collect();
+        let [swing, fall] = room.arm(m.through).map(rows);
+        let label = m.cover.filter(|c| self.has_cover(c.0)).map_or(0.0, |c| if c.0 == c.1 { 1.0 } else { scene::smooth(0.4, 1.2, c.2 as f32) });
+        let slot = m.cover.map_or(0, |c| c.0 as usize % study::CARDS);
+        let mut cb = RoomCb {
+            crop: room.crop(v),
+            bare: cut.bare,
+            shadow: cut.shadow,
+            arm: cut.arm,
+            disc: rows(room.disc()),
+            swing,
+            fall,
+            spin: [m.spin[0], m.spin[1], room.label(), label],
+            more: [taken, cards.len() as f32, (m.clock % 100_000.0) as f32, slot as f32],
+            card: [[[0.0; 4]; 3]; study::CARDS],
+            look: [[0.0; 4]; study::CARDS],
+            wide: [[0.05; 4]; study::CARDS],
+        };
+        for (i, c) in cards.iter().enumerate() {
+            cb.card[i] = rows(c.map);
+            cb.look[i] = [(c.cover as usize % study::CARDS) as f32, c.alpha, c.shadow[0], c.rest];
+            cb.wide[i] = [c.shadow[1], c.front as u32 as f32, 0.0, 0.0];
+        }
+        unsafe {
+            let c = &self.ctx;
+            c.UpdateSubresource(&self.cb_room, 0, None, &cb as *const _ as *const c_void, 0, 0);
+            c.RSSetState(&self.raster);
+            c.PSSetSamplers(0, Some(&[Some(self.samp.clone()), Some(self.sharp.clone())]));
+            c.VSSetConstantBuffers(0, Some(&[Some(self.cb_quad.clone()), Some(self.cb_back.clone())]));
+            c.PSSetConstantBuffers(0, Some(&[Some(self.cb_quad.clone()), Some(self.cb_back.clone()), Some(self.cb_room.clone())]));
+            c.IASetInputLayout(None);
+            c.OMSetBlendState(None, None, u32::MAX);
+            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.VSSetShader(&self.vs_back, None);
+            self.bind(&s.rtv, s.w, s.h);
+            c.PSSetShader(self.ps_room.as_ref().unwrap(), None);
+            let views = self.desk.rooms[room.tall as usize].as_ref().ok_or_else(|| Error::from(E_FAIL))?;
+            let covers = &self.desk.covers.as_ref().unwrap().1;
+            let all: Vec<_> = views.iter().chain([covers]).cloned().map(Some).collect();
+            c.PSSetShaderResources(1, Some(&all));
+            c.Draw(3, 0);
+            c.PSSetShaderResources(1, Some(&[None, None, None, None, None, None]));
+            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            c.OMSetBlendState(&self.blend, None, u32::MAX);
+            c.VSSetShader(&self.vs_text, None);
+            c.PSSetShader(&self.ps_text, None);
+            for q in &quads {
+                self.quad(q);
+            }
+        }
+        Ok(())
+    }
+
     unsafe fn bind(&self, rtv: &ID3D11RenderTargetView, w: u32, h: u32) {
         self.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
         self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: w as f32, Height: h as f32, MaxDepth: 1.0, ..Default::default() }]));
@@ -477,6 +726,9 @@ impl Renderer {
             },
             Fill::Solid => (None, q.size, 1.0),
             Fill::Disc => (None, q.size, 2.0),
+            Fill::Round => (None, q.size, 3.0),
+            Fill::Ribbon => (None, q.size, 4.0),
+            Fill::Pen => (None, q.size, 5.0),
         };
         let cb = QuadCb {
             pos: q.pos,
@@ -485,7 +737,7 @@ impl Renderer {
             a: q.col_a,
             b: q.col_b,
             misc: [q.alpha, q.soft, q.margin[0], q.margin[1]],
-            tex: [size[0], size[1], kind, 0.0],
+            tex: [size[0], size[1], kind, q.extra],
         };
         self.ctx.UpdateSubresource(&self.cb_quad, 0, None, &cb as *const _ as *const c_void, 0, 0);
         if view.is_some() {
@@ -501,6 +753,56 @@ impl Renderer {
             None => Ok(()),
         }
     }
+}
+
+/// A picture without smaller versions.
+fn picture(dev: &ID3D11Device, img: &Image) -> Result<ID3D11ShaderResourceView> {
+    let d = D3D11_TEXTURE2D_DESC {
+        Width: img.w as u32,
+        Height: img.h as u32,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..Default::default()
+    };
+    let data = D3D11_SUBRESOURCE_DATA { pSysMem: img.px.as_ptr() as *const c_void, SysMemPitch: img.w as u32 * 4, SysMemSlicePitch: 0 };
+    unsafe {
+        let (mut t, mut v) = (None, None);
+        dev.CreateTexture2D(&d, Some(&data), Some(&mut t))?;
+        dev.CreateShaderResourceView(t.as_ref().unwrap(), None, Some(&mut v))?;
+        Ok(v.unwrap())
+    }
+}
+
+/// The middle of a picture as a square of `n` by `n`.
+fn square(img: &Image, n: usize) -> Vec<u8> {
+    let side = img.w.min(img.h).max(1);
+    let (x0, y0) = ((img.w - side) / 2, (img.h - side) / 2);
+    let k = side as f32 / n as f32;
+    let mut out = Vec::with_capacity(n * n * 4);
+    // Averages when making it smaller, blends when making it larger.
+    let taps = (k.ceil() as usize).clamp(1, 4);
+    let at = |i: usize, j: usize| ((i as f32 + (j as f32 + 0.5) / taps as f32) * k - 0.5).clamp(0.0, side as f32 - 1.0);
+    for y in 0..n {
+        for x in 0..n {
+            let mut sum = [0f32; 3];
+            for j in 0..taps * taps {
+                let (fx, fy) = (at(x, j % taps), at(y, j / taps));
+                let (ix, iy) = (fx as usize, fy as usize);
+                let (ux, uy) = (fx - ix as f32, fy - iy as f32);
+                for (dx, dy, w) in [(0, 0, (1.0 - ux) * (1.0 - uy)), (1, 0, ux * (1.0 - uy)), (0, 1, (1.0 - ux) * uy), (1, 1, ux * uy)] {
+                    let p = ((y0 + (iy + dy).min(side - 1)) * img.w + x0 + (ix + dx).min(side - 1)) * 4;
+                    (0..3).for_each(|c| sum[c] += img.px[p + c] as f32 * w);
+                }
+            }
+            out.extend(sum.map(|s| (s / (taps * taps) as f32 + 0.5) as u8));
+            out.push(255);
+        }
+    }
+    out
 }
 
 fn target_texture(dev: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT) -> Result<ID3D11Texture2D> {

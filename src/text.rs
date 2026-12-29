@@ -10,11 +10,12 @@ use windows::Win32::Foundation::{POINT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 
 /// Private to this process; nothing gets installed.
-static FONTS: [&[u8]; 4] = [
+static FONTS: [&[u8]; 5] = [
     include_bytes!("../assets/LyricWallSans.ttf"),
     include_bytes!("../assets/LyricWallSerif.ttf"),
     include_bytes!("../assets/PinyonScript-Latin.ttf"),
     include_bytes!("../assets/Pictures.ttf"),
+    include_bytes!("../assets/LyricWallBook.ttf"),
 ];
 
 type Font = (&'static str, i32);
@@ -39,6 +40,7 @@ fn first_choice(f: Face) -> &'static [Font] {
         Face::Serif => &[("LyricWall Serif", 400), ("Georgia", 700)],
         Face::Script => &[("Pinyon Script", 400), ("Segoe Script", 400)],
         Face::Picture => &[("LyricWall Pictures", 400)],
+        Face::Book => &[("LyricWall Book", 400), ("Georgia", 400), ("Segoe UI", 400)],
     }
 }
 

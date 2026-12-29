@@ -1,5 +1,6 @@
-//! The only network code in the program: HTTPS requests to LRCLIB, one to six per song,
-//! containing the song title and artist and nothing else.
+//! The only network code in the program. HTTPS requests, all of them plain downloads:
+//!  * to LRCLIB, one to six per song, containing the song title and artist;
+//!  * to LyricWall's page on GitHub, once a day, for updates. These contain nothing.
 
 use crate::find::Query;
 use std::ffi::c_void;
@@ -7,6 +8,9 @@ use windows::core::{Error, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::*;
 
 const HOST: &str = "lrclib.net";
+const PAGE: &str = "raw.githubusercontent.com";
+const LATEST: &str = "/Vinixety/LyricWall/main/update/latest.txt";
+const PROGRAM: &str = "/Vinixety/LyricWall/main/update/LyricWall.exe";
 
 struct Handle(*mut c_void);
 impl Handle {
@@ -40,15 +44,29 @@ pub fn search(q: &Query) -> Result<String, String> {
         Query::Fields { title, artist } => format!("/api/search?track_name={}&artist_name={}", encode(title), encode(artist)),
         Query::Words(w) => format!("/api/search?q={}", encode(w)),
     };
+    fetch(HOST, &path, 16 << 20).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Which version of LyricWall is the newest.
+pub fn latest() -> Result<String, String> {
+    fetch(PAGE, LATEST, 4096).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The newest version itself.
+pub fn download() -> Result<Vec<u8>, String> {
+    fetch(PAGE, PROGRAM, crate::update::LARGEST)
+}
+
+fn fetch(host: &str, path: &str, most: usize) -> Result<Vec<u8>, String> {
     // The dev build can be pointed at a local fake server for tests.
     #[cfg(feature = "dev")]
     if let Ok(p) = std::env::var("LYRICWALL_TEST_PORT") {
-        return get("127.0.0.1", p.parse().unwrap(), false, &path);
+        return get("127.0.0.1", p.parse().unwrap(), false, path, most);
     }
-    get(HOST, 443, true, &path)
+    get(host, 443, true, path, most)
 }
 
-fn get(host: &str, port: u16, tls: bool, path: &str) -> Result<String, String> {
+fn get(host: &str, port: u16, tls: bool, path: &str, most: usize) -> Result<Vec<u8>, String> {
     let e = |e: Error| e.to_string();
     unsafe {
         let s = Handle::new(WinHttpOpen(
@@ -80,10 +98,10 @@ fn get(host: &str, port: u16, tls: bool, path: &str) -> Result<String, String> {
                 break;
             }
             out.extend_from_slice(&buf[..n as usize]);
-            if out.len() > 16 << 20 {
+            if out.len() > most {
                 return Err("reply too large".into());
             }
         }
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(out)
     }
 }

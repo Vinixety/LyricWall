@@ -33,12 +33,21 @@ impl Line {
     }
 }
 
+/// A part of the song where nobody sings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Break {
+    pub start: f64,
+    /// When the next words begin; infinite at the end of the song.
+    pub end: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Song {
     pub lines: Vec<Line>,
-    /// How many of the first lines are our own title card.
-    pub card: usize,
     pub word_synced: bool,
+    /// Title and artist as they are shown.
+    pub title: Vec<String>,
+    pub breaks: Vec<Break>,
 }
 
 struct RawLine {
@@ -232,7 +241,7 @@ fn build(mut raw: Vec<RawLine>, duration: f64) -> Option<Song> {
             lines.push(Line { words });
         }
     }
-    (!lines.is_empty()).then_some(Song { lines, card: 0, word_synced })
+    (!lines.is_empty()).then(|| Song { lines, word_synced, ..Default::default() })
 }
 
 fn timed_words(r: &RawLine, line_end: f64) -> Vec<Word> {
@@ -384,50 +393,39 @@ fn split_cjk(s: &str) -> Vec<String> {
     out
 }
 
-/// Title and artist dressed up as lyrics: an intro card before the singing, or
-/// a gentle loop for songs without lyrics.
+/// Shorter rests than this belong to the singing.
+const REST: f64 = 6.0;
+
+/// Adds the title, and finds the parts where nobody sings. Without lyrics that is the
+/// whole song.
 pub fn with_title(song: Option<&Song>, title: &str, artist: &str, duration: f64) -> Song {
-    let first = song.and_then(|s| s.lines.first()).and_then(|l| l.words.first()).map(|w| w.start);
-    let card = |at: f64| -> Vec<Line> {
-        let mut v = Vec::new();
-        let mut t = at;
-        for s in [simple_title(title), first_artist(artist)] {
-            let tk = tokens(&s);
-            if tk.is_empty() {
-                continue;
-            }
-            let words: Vec<Word> = tk
-                .into_iter()
-                .enumerate()
-                .map(|(i, text)| Word { text, start: t + i as f64 * 0.45, end: t + i as f64 * 0.45 + 0.4 })
-                .collect();
-            t = words.last().unwrap().end + 1.6;
-            v.push(Line { words });
+    let mut s = song.cloned().unwrap_or_default();
+    let tidy = |t: String| Line { words: tokens(&t).into_iter().map(|text| Word { text, start: 0.0, end: 0.0 }).collect() }.text();
+    s.title = [simple_title(title), first_artist(artist)].into_iter().map(tidy).filter(|t| !t.is_empty()).collect();
+    s.breaks = breaks(&s.lines, duration);
+    s
+}
+
+fn breaks(lines: &[Line], duration: f64) -> Vec<Break> {
+    let mut out = Vec::new();
+    // When the last word so far was over.
+    let mut quiet: Option<f64> = None;
+    for l in lines {
+        let (Some(a), Some(b)) = (l.words.first(), l.words.last()) else { continue };
+        match quiet {
+            // A short start is enough to introduce the song.
+            None if a.start >= 3.5 => out.push(Break { start: 0.0, end: a.start }),
+            // Last words tend to ring on a little longer than we think.
+            Some(q) if a.start - q >= REST => out.push(Break { start: q + 1.0, end: a.start }),
+            _ => {}
         }
-        v
-    };
-    let mut lines = Vec::new();
-    let mut titled = 0;
-    match (song, first) {
-        (Some(s), Some(f)) => {
-            let c = card(0.5);
-            let end = c.last().and_then(|l| l.words.last()).map(|w| w.end).unwrap_or(0.0);
-            if end + 1.2 < f {
-                titled = c.len();
-                lines.extend(c);
-            }
-            lines.extend(s.lines.iter().cloned());
-        }
-        _ => {
-            let mut t = 0.5;
-            while t < duration.clamp(30.0, 7200.0) {
-                lines.extend(card(t));
-                titled = if t < 1.0 { lines.len() } else { titled };
-                t += 24.0;
-            }
-        }
+        quiet = Some(quiet.map_or(b.end, |q| q.max(b.end)));
     }
-    Song { lines, card: titled, word_synced: song.is_some_and(|s| s.word_synced) }
+    let start = quiet.map_or(0.0, |q| q + 1.0);
+    if duration <= 0.0 || duration - start >= 3.0 {
+        out.push(Break { start, end: f64::INFINITY });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -520,16 +518,24 @@ mod tests {
     }
 
     #[test]
-    fn title_card() {
-        let s = parse_lrc("[00:12.00]First words", 60.0).unwrap();
-        let t = with_title(Some(&s), "Big Song (feat. X)", "Someone, X", 60.0);
-        assert_eq!(texts(&t), ["Big Song", "Someone", "First words"]);
-        let early = parse_lrc("[00:01.00]First words", 60.0).unwrap();
-        assert_eq!(with_title(Some(&early), "Big", "S", 60.0).lines.len(), 1);
-        let none = with_title(None, "Big", "S", 60.0);
-        assert!(none.lines.len() >= 4);
-        check_order(&none);
-        check_order(&t);
+    fn finds_where_nobody_sings() {
+        let song = |src: &str, d: f64| with_title(Some(&parse_lrc(src, d).unwrap()), "Big Song (feat. X)", "Someone, X", d);
+        let s = song("[00:12.00]First words\n[00:15.00]more words\n[00:18.00]\n[00:40.00]and back\n[00:43.00]the end", 70.0);
+        assert_eq!(s.title, ["Big Song", "Someone"]);
+        assert_eq!(s.breaks.len(), 3, "{:?}", s.breaks);
+        assert_eq!((s.breaks[0].start, s.breaks[0].end), (0.0, 12.0));
+        assert!((16.0..=19.0).contains(&s.breaks[1].start) && s.breaks[1].end == 40.0);
+        assert!(s.breaks[2].start < 47.0 && s.breaks[2].end.is_infinite());
+        // Singing right from the start until the last second: no breaks at all.
+        let full: String = (0..20).map(|i| format!("[00:{:02}.00]some words here\n", i * 3)).collect();
+        assert_eq!(song(&full, 61.0).breaks, []);
+        // No lyrics: the whole song. Japanese titles stay in one piece.
+        let none = with_title(None, "夜空に光る星", "", 200.0);
+        assert_eq!(none.title, ["夜空に光る星"]);
+        assert_eq!(none.breaks, [Break { start: 0.0, end: f64::INFINITY }]);
+        for w in s.breaks.windows(2) {
+            assert!(w[0].end < w[1].start);
+        }
     }
 
     #[test]

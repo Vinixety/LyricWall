@@ -12,7 +12,7 @@ fn main() {
         let dev = r.device();
         let s = r.image_surface(1280, 720).unwrap();
         for f in 0..34 {
-            r.draw(&s, &gfx::Frame { plan: &plan, pos: 2.0 + f as f64 * 2.0, clock: f as f64 });
+            r.draw(&s, &gfx::Frame { plan: &plan, pos: 2.0 + f as f64 * 2.0, clock: f as f64, sound: lyricwall::sound::Sound::calm(f as f64) });
             r.end_frame();
         }
         drop(s);

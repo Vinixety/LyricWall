@@ -3,9 +3,11 @@
 
 use crate::gfx::{Frame, Renderer, Surface};
 use crate::pause::{blocks, Gate};
+use crate::gfx::Moment;
+use crate::sound::Sound;
 use crate::state::{now, Screen, Shared};
 use crate::styles::{Plan, Show};
-use crate::{desktop, log};
+use crate::{desktop, listen, log, study};
 use std::sync::Arc;
 use std::time::Duration;
 use windows::Win32::Foundation::{COLORREF, HWND};
@@ -35,9 +37,13 @@ struct Pane {
 }
 
 impl Pane {
-    fn apply(&mut self) {
+    /// `dip` is below 1 for a moment while study mode comes or goes.
+    fn apply(&mut self, dip: f64) {
         let l = self.level;
-        let a = (l * l * (3.0 - 2.0 * l) * 255.0).round() as i32;
+        let mut a = (l * l * (3.0 - 2.0 * l) * dip * 255.0).round() as i32;
+        if l > 0.0 {
+            a = a.max(1); // still there, only see-through
+        }
         if a == self.sent {
             return;
         }
@@ -52,7 +58,52 @@ impl Pane {
     }
 }
 
+/// What the instrumentals move to: Spotify's own sound, or gentle waves if it cannot be
+/// heard. Changes between the two are gradual.
+#[derive(Default)]
+struct Ears {
+    shown: Sound,
+    from: Sound,
+    source: u8,
+    since: f64,
+    travel: f64,
+}
+
+impl Ears {
+    fn step(&mut self, t: f64, dt: f64, playing: bool, hear: bool) -> Sound {
+        let (source, new) = match listen::heard(t).filter(|_| hear) {
+            _ if !playing => (0, Sound::default()),
+            Some(s) => (1, s),
+            None => (2, Sound::calm(t)),
+        };
+        if source != self.source {
+            (self.source, self.since, self.from) = (source, t, self.shown);
+        }
+        self.shown = self.from.mix(&new, ((t - self.since) / 0.5).clamp(0.0, 1.0) as f32);
+        self.travel += self.shown.speed() * dt * if playing { 1.0 } else { 0.25 };
+        Sound { travel: self.travel, ..self.shown }
+    }
+}
+
+/// Study mode: the covers on the desk and the turning record.
+#[derive(Default)]
+struct Desk {
+    pile: study::Pile,
+    angle: f64,
+    speed: f64,
+    /// Where the arm is, as a part of the song.
+    arm: f64,
+    pages: Option<(u64, Vec<study::Page>)>,
+}
+
+/// 33 1/3 turns a minute.
+const TURN: f64 = 3.49;
+
 pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
+    // Needed for opening study mode's pictures.
+    unsafe {
+        let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
+    }
     let mut panes: Vec<Pane> = Vec::new();
     let mut screens_id = 0;
     let mut gpu: Option<Renderer> = None;
@@ -62,6 +113,10 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
     let mut looked = f64::MIN;
     let mut hidden_since = f64::MIN;
     let mut reason: Option<String> = None;
+    let mut ears = Ears::default();
+    let mut desk = Desk::default();
+    // Study mode as it is shown, how far the change has come, and whether it works here.
+    let (mut study_on, mut dip, mut no_desk) = (shared.lock().prefs.study, 1.0f64, false);
 
     loop {
         let begin = now();
@@ -90,7 +145,11 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
         let music = s.present && !s.locked && begin - busy < LINGER;
         let (cur_art, prefs, seed) = (s.art_id, s.prefs, s.seed);
         let (palette, song, song_id) = (s.palette, s.song.clone(), s.song_id);
-        let pos = s.clock.position(begin) + prefs.offset;
+        let at = s.clock.position(begin);
+        let pos = at + prefs.offset;
+        let through = if s.duration > 1.0 { (at / s.duration).clamp(0.0, 1.0) } else { 0.0 };
+        let playing = s.clock.playing();
+        let cover = s.cover.clone().filter(|_| prefs.study);
         drop(s);
 
         if music && begin - looked > LOOK_EVERY {
@@ -117,7 +176,7 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
             p.want = music && !p.gate.blocked();
             p.level = (p.level + if p.want { dt / FADE_IN } else { -dt / FADE_OUT }).clamp(0.0, 1.0);
             if p.level <= 0.0 && !p.want {
-                p.apply();
+                p.apply(1.0);
                 p.surface = None;
             } else {
                 active = true;
@@ -139,6 +198,7 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
                     }
                 }
             }
+            (study_on, dip) = (prefs.study && !no_desk, 1.0);
             shared.wait(if music { 400 } else { 1000 });
             continue;
         }
@@ -161,6 +221,35 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
             r.set_palette(palette, begin);
         }
 
+        // Fade out, change over, fade in.
+        let study = prefs.study && !no_desk;
+        dip = (dip + if study == study_on { dt / 0.6 } else { -dt / 0.25 }).clamp(0.0, 1.0);
+        if study != study_on && dip <= 0.0 {
+            study_on = study;
+            if !study {
+                r.leave_desk();
+                desk = Desk::default();
+            }
+        }
+        if let Some((track, img)) = &cover {
+            desk.pile.show(*track, cur_art, img, begin);
+        }
+        if study_on {
+            desk.speed += ((if playing { TURN } else { 0.0 }) - desk.speed) * (1.0 - (-dt * 2.2).exp());
+            desk.angle = (desk.angle + desk.speed * dt) % std::f64::consts::TAU;
+            desk.arm += (through - desk.arm) * (1.0 - (-dt * 2.5).exp());
+            if desk.pages.as_ref().is_none_or(|p| p.0 != song_id) {
+                desk.pages = Some((song_id, study::pages(&song)));
+            }
+            for (n, art, img) in &desk.pile.covers {
+                if !r.holds(*n, *art) {
+                    if let Err(e) = r.add_cover(*n, *art, img) {
+                        log(&format!("cover: {e}"));
+                    }
+                }
+            }
+        }
+        let sound = ears.step(begin, dt, playing, prefs.hear);
         let mut ok = Ok(());
         let mut first = true;
         for (i, p) in panes.iter_mut().enumerate() {
@@ -177,18 +266,34 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
                 }
             }
             let s = p.surface.as_ref().unwrap();
-            let want = (song_id, prefs.show);
-            if p.plan.as_ref().is_none_or(|x| x.0 != want) {
-                p.plan = Some((want, Plan::for_monitor(&song, seed, prefs.show, i)));
+            if study_on {
+                let moment = Moment {
+                    pages: &desk.pages.as_ref().unwrap().1,
+                    pos,
+                    clock: begin,
+                    through: desk.arm as f32,
+                    spin: [desk.angle as f32, (desk.speed * dt) as f32],
+                    cover: desk.pile.now(begin),
+                };
+                if let Err(e) = r.draw_study(s, &moment) {
+                    log(&format!("study mode: {e}"));
+                    // Either the graphics card is gone, or this will never work.
+                    no_desk = r.fine();
+                }
+            } else {
+                let want = (song_id, prefs.show);
+                if p.plan.as_ref().is_none_or(|x| x.0 != want) {
+                    p.plan = Some((want, Plan::for_monitor(&song, seed, prefs.show, i)));
+                }
+                r.draw(s, &Frame { plan: &p.plan.as_ref().unwrap().1, pos, clock: begin, sound });
             }
-            r.draw(s, &Frame { plan: &p.plan.as_ref().unwrap().1, pos, clock: begin });
             // Pace on one monitor only, or several monitors would add up.
             ok = r.present(s, first as u32);
             first = false;
             if ok.is_err() {
                 break;
             }
-            p.apply();
+            p.apply(dip * dip * (3.0 - 2.0 * dip));
         }
         r.end_frame();
         if let Err(e) = ok {

@@ -175,15 +175,28 @@ pub fn palette(img: &Image, seed: u32) -> Palette {
             others.push(g.1);
         }
     }
-    // A one-colour cover stays in its family instead of getting invented colours.
-    let near = |d: f32| Lch { h: main.h + deg(d), ..main };
-    let first = others.first().copied().unwrap_or(near(34.0));
-    let second = others.get(1).copied().unwrap_or(near(-30.0));
-
     // Keep the hues, but bring lightness into a range where text stays readable.
     let tone = |x: Lch, l: f32, lo: f32, hi: f32| rgb(Lch { l, c: x.c.clamp(lo, hi), h: x.h });
     // Dark yellow is brown, so keep yellows brighter than the other colours.
     let warm = |x: Lch, l: f32| l + 0.12 * (1.0 - turn(x.h, deg(98.0)) / 0.45).clamp(0.0, 1.0);
+    let with = |h: f32| Lch { h, ..main };
+
+    // The cover's own colours stay, unless they fight each other. A one-colour cover
+    // stays in its family instead of getting invented colours.
+    others.retain(|o| !clash(o.h, main.h));
+    if others.len() > 1 && clash(others[0].h, others[1].h) {
+        others.truncate(1);
+    }
+    let base = tone(main, warm(main, 0.50), 0.17, 0.26);
+    let kin = partners(main.h, base, |h| tone(with(h), warm(with(h), 0.55), 0.15, 0.23), &[(28.0, 0.0), (-28.0, 0.0), (50.0, 0.0), (-50.0, 0.0)]);
+    // Bright yellow would swallow the text, unless the whole cover is yellow.
+    let calm = |k: &(f32, f32)| warm(with(k.1), 0.0) <= warm(main, 0.0) + 0.05;
+    let kin: Vec<_> = kin.iter().copied().filter(calm).chain([(0.0, main.h)]).collect();
+    let first = others.first().copied().unwrap_or(with(kin[0].1));
+    let second = others.get(1).copied().unwrap_or_else(|| {
+        let free = kin.iter().find(|k| turn(k.1, first.h) > 0.3 && !clash(k.1, first.h));
+        with(free.map_or(main.h, |k| k.1))
+    });
     let flow = [
         tone(main, 0.31, 0.11, 0.17),
         tone(main, warm(main, 0.50), 0.17, 0.26),
@@ -198,24 +211,100 @@ pub fn palette(img: &Image, seed: u32) -> Palette {
         tone(first, 0.915, 0.06, 0.085),
         tone(second, 0.925, 0.05, 0.075),
     ];
-    // The page behind playful text: another colour of the cover, or a fresh one.
-    let page = if others.is_empty() { near(120.0) } else { first };
-    // Text sits at fixed turns around the colour wheel from the art, which for a
-    // purple cover gives cyan plus lavender.
+    // The page behind dark text: another colour of the cover if the two go well
+    // together, otherwise one of the best matches.
+    let ink = tone(main, 0.34, 0.16, 0.26);
+    let page_tone = |h: f32| rgb(Lch { l: 0.86, c: 0.155, h });
+    let pages = partners(main.h, ink, page_tone, &WHEEL.map(|d| (d, if d == 0.0 { -0.12 } else { 0.0 })));
+    let page = others.iter().copied().find(|o| harmony(ink, page_tone(o.h)) > pages[0].0 - 0.35).unwrap_or(with(choose(&pages, 0.30, seed)));
+    // Bright text on the song's colour. A third of the way around the wheel is
+    // favoured, which for a purple cover gives cyan plus lavender.
+    let texts = partners(main.h, base, |h| rgb(Lch { l: 0.90, c: 0.12, h }), &WHEEL.map(|d| (d, match d as i32 { -130 => 0.22, 130 | 180 => 0.05, 0 => -0.05, _ => 0.0 })));
+    let bright = choose(&texts, 0.12, seed / 7);
+    // Highlighters come in yellow, orange, pink, green and blue. Yellow if it fits.
+    let pen_tone = |h: f32| rgb(Lch { l: 0.90, c: 0.19, h });
+    let pens = [(103.0f32, 0.30), (70.0, 0.05), (350.0, 0.0), (140.0, 0.0), (205.0, 0.0)].map(|(h, plus)| (h - main.h.to_degrees(), plus));
+    let pen = pen_tone(partners(main.h, ink, pen_tone, &pens)[0].1);
     let text = |l: f32, c: f32, d: f32| rgb(Lch { l, c, h: main.h - deg(d) });
     Palette {
-        lead: text(0.90, 0.14, 130.0),
+        lead: rgb(Lch { l: 0.90, c: 0.14, h: bright }),
         big_a: text(0.95, 0.035, 28.0),
         big_b: text(0.86, 0.085, 32.0),
         near: text(0.95, 0.04, 40.0),
-        far: text(0.84, 0.06, 130.0),
+        far: rgb(Lch { l: 0.84, c: 0.06, h: bright }),
         shadow: rgb(Lch { l: 0.16, c: main.c.min(0.07), h: main.h }),
-        ink: tone(main, 0.34, 0.16, 0.26),
+        ink,
         ink2: tone(page, 0.50, 0.17, 0.25),
         panel: tone(page, 0.86, 0.13, 0.18),
+        pen,
+        loud: [tone(page, 0.87, 0.17, 0.24), ink, tone(page, 0.94, 0.09, 0.14)],
+        trio: [tone(main, 0.74, 0.16, 0.24), tone(main, 0.94, 0.025, 0.04), rgb(Lch { l: 0.80, c: 0.13, h: bright })],
         flow,
         light,
     }
+}
+
+// ---------------------------------------------------------------- colour theory
+
+/// Turns around the colour wheel worth trying: relatives, thirds and opposites.
+const WHEEL: [f32; 12] = [0.0, 25.0, -25.0, 50.0, -50.0, 90.0, -90.0, 130.0, -130.0, 150.0, -150.0, 180.0];
+
+/// Bright green next to red, maroon or pink fights whatever the numbers say.
+fn clash(a: f32, b: f32) -> bool {
+    let d = |h: f32| h.to_degrees().rem_euclid(360.0);
+    let green = |h: f32| (100.0..=165.0).contains(&d(h));
+    let red = |h: f32| d(h) >= 325.0 || d(h) <= 52.0;
+    (green(a) && red(b)) || (green(b) && red(a))
+}
+
+/// How well two colours go together, about -1 to 1. This is the model Ou and Luo
+/// fitted to what people said about more than a thousand pairs (2006).
+fn harmony(a: Rgba, b: Rgba) -> f32 {
+    let ((l1, a1, b1), (l2, a2, b2)) = (cielab(a), cielab(b));
+    let (c1, c2) = (a1.hypot(b1), a2.hypot(b2));
+    let dc = c1 - c2;
+    let dh2 = ((a1 - a2).powi(2) + (b1 - b2).powi(2) - dc * dc).max(0.0);
+    let apart = (dh2 + (dc / 1.46).powi(2)).sqrt();
+    let chroma = 0.04 + 0.53 * (0.8 - 0.045 * apart).tanh();
+    let light = 0.28 + 0.54 * (-3.88 + 0.029 * (l1 + l2)).tanh() + 0.14 + 0.15 * (-2.0 + 0.2 * (l1 - l2).abs()).tanh();
+    let hue = |l: f32, a: f32, b: f32, c: f32| {
+        let h = b.atan2(a).to_degrees().rem_euclid(360.0);
+        let strength = 0.5 + 0.5 * (-2.0 + 0.5 * c).tanh();
+        let likes = -0.08 - 0.14 * (h + 50.0).to_radians().sin() - 0.07 * (2.0 * h + 90.0).to_radians().sin();
+        let k = (90.0 - h) / 10.0;
+        strength * (likes + (0.22 * l - 12.8) / 10.0 * (k - k.exp()).exp())
+    };
+    chroma + light + hue(l1, a1, b1, c1) + hue(l2, a2, b2, c2)
+}
+
+fn cielab(c: Rgba) -> (f32, f32, f32) {
+    let [r, g, b] = [c[0], c[1], c[2]].map(to_linear);
+    let f = |t: f32| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 };
+    let x = f((0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047);
+    let y = f(0.2126729 * r + 0.7151522 * g + 0.0721750 * b);
+    let z = f((0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883);
+    (116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z))
+}
+
+/// Hues that go well with `h`, best first. Each turn has a head start of its own.
+fn partners(h: f32, with: Rgba, tone: impl Fn(f32) -> Rgba, turns: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = turns
+        .iter()
+        .map(|(d, plus)| (h + d.to_radians(), plus))
+        .filter(|(o, _)| !clash(h, *o))
+        .map(|(o, plus)| (harmony(with, tone(o)) + plus, o))
+        .collect();
+    if out.is_empty() {
+        out.push((0.0, h));
+    }
+    out.sort_by(|a, b| b.0.total_cmp(&a.0));
+    out
+}
+
+/// One of the best three, so that songs differ, but never one much worse than the best.
+fn choose(p: &[(f32, f32)], within: f32, seed: u32) -> f32 {
+    let n = p.iter().take(3).filter(|x| x.0 >= p[0].0 - within).count();
+    p[seed as usize % n].1
 }
 
 /// Dark, with one strong glowing colour.
@@ -237,6 +326,9 @@ fn neon(h: f32) -> Palette {
         ink: c(0.96, 0.03, 0.0),
         ink2: c(0.82, 0.18, 0.0),
         panel: c(0.47, 0.22, 0.0),
+        pen: c(0.47, 0.22, 0.0),
+        loud: [c(0.23, 0.11 * base, 0.0), c(0.88, 0.17, 0.0), c(0.33, 0.16 * base, 0.0)],
+        trio: [c(0.78, 0.21, 0.0), c(0.96, 0.03, 0.0), c(0.66, 0.15, 0.0)],
         flow: [c(0.16, 0.05 * base, 0.0), c(0.24, 0.10 * base, 0.0), c(glow, 0.27, 0.0), c(glow - 0.07, 0.25, 0.0), c(0.34, 0.17, 14.0)],
         // "Light" pages stay dark for these songs, with glowing text on them.
         light: [c(0.19, 0.06 * base, 0.0), c(0.28, 0.12 * base, 0.0), c(0.42, 0.20, 0.0), c(0.36, 0.17, 0.0), c(0.23, 0.09, 14.0)],
@@ -244,6 +336,19 @@ fn neon(h: f32) -> Palette {
 }
 
 /// Colours for songs without a cover.
+/// A plain picture in the colours of the song, for study mode when there is no cover.
+pub fn stand_in(p: &Palette) -> Image {
+    const N: usize = 64;
+    let (a, b) = (p.flow[1], p.flow[3]);
+    let mut px = Vec::with_capacity(N * N * 4);
+    for i in 0..N * N {
+        let t = crate::scene::smooth(0.1, 1.2, (i % N + i / N) as f32 / (2 * N) as f32);
+        px.extend(a.iter().zip(&b).take(3).map(|(a, b)| ((a + (b - a) * t).clamp(0.0, 1.0) * 255.0) as u8));
+        px.push(255);
+    }
+    Image { w: N, h: N, px }
+}
+
 pub fn invented(seed: u32) -> Palette {
     let h = seed.wrapping_mul(0x9E37_79B9) as f32 / u32::MAX as f32 * std::f32::consts::TAU;
     let px = (0..64 * 64)
@@ -295,6 +400,8 @@ mod tests {
                 assert!(contrast(p.ink, *bg) > 3.8, "{r},{g},{b}: {:.2} ink on {bg:?}", contrast(p.ink, *bg));
                 assert!(contrast(p.ink2, *bg) > 1.9, "{r},{g},{b}: {:.2} ink2 on {bg:?}", contrast(p.ink2, *bg));
             }
+            assert!(contrast(p.loud[1], p.loud[0]) > 4.0 && contrast(p.loud[1], p.loud[2]) > 4.0, "{r},{g},{b}: loud {:.2} {:.2}", contrast(p.loud[1], p.loud[0]), contrast(p.loud[1], p.loud[2]));
+            assert!(p.trio.iter().all(|c| contrast(*c, [0.02, 0.02, 0.03, 1.0]) > 5.0));
             assert!(p.flow.iter().chain(&p.light).flatten().all(|v| (0.0..=1.0).contains(v)));
         }
     }
@@ -304,6 +411,41 @@ mod tests {
         let p = palette(&flat(175, 30, 185), 1);
         assert!(p.lead[2] > 0.8 && p.lead[1] > 0.8 && p.lead[0] < 0.6, "{:?}", p.lead);
         assert!(p.big_b[2] > p.big_b[1] && p.big_b[0] > 0.55, "{:?}", p.big_b);
+    }
+
+    #[test]
+    fn green_never_meets_red() {
+        let green = |c: Rgba| { let x = lch(to_lab(c[0], c[1], c[2])); x.c > 0.07 && (103.0..=162.0).contains(&x.h.to_degrees().rem_euclid(360.0)) };
+        let red = |c: Rgba| { let h = hue(c); lch(to_lab(c[0], c[1], c[2])).c > 0.07 && !(49.0..=328.0).contains(&h) };
+        let both = |a: [u8; 3], b: [u8; 3], share: usize| -> Image {
+            Image { w: 50, h: 50, px: (0..2500).flat_map(|i| { let c = if i < share { a } else { b }; [c[0], c[1], c[2], 255] }).collect() }
+        };
+        for seed in 0..40 {
+            for (img, name) in [
+                (flat(110, 15, 40), "maroon"),
+                (flat(150, 20, 30), "red"),
+                (flat(200, 60, 110), "pink"),
+                (flat(40, 200, 40), "green"),
+                (both([110, 15, 40], [90, 240, 60], 1500), "maroon with green"),
+                (both([110, 15, 40], [90, 240, 60], 600), "green with maroon"),
+            ] {
+                let p = palette(&img, seed);
+                let all: Vec<Rgba> = p.flow.into_iter().chain(p.light).chain(p.loud).chain(p.trio).chain([p.lead, p.far, p.ink, p.ink2, p.panel]).collect();
+                assert!(!(all.iter().any(|c| green(*c)) && all.iter().any(|c| red(*c))), "{name} {seed}: {:?}", all.iter().map(|c| hue(*c) as i32).collect::<Vec<_>>());
+            }
+        }
+        // The model itself: rose suits maroon, neon green does not.
+        let c = |l: f32, c: f32, h: f32| rgb(Lch { l, c, h: h.to_radians() });
+        assert!(harmony(c(0.34, 0.2, 20.0), c(0.86, 0.155, 45.0)) > harmony(c(0.34, 0.2, 20.0), c(0.86, 0.155, 140.0)) + 0.2);
+        assert!((harmony(c(0.34, 0.2, 0.0), c(0.86, 0.155, 120.0)) + 0.56).abs() < 0.03);
+    }
+
+    #[test]
+    fn songs_do_not_all_get_the_same_match() {
+        for cover in [(110, 15, 40), (30, 60, 180), (120, 40, 190), (30, 140, 90)] {
+            let pages: std::collections::HashSet<i32> = (0..30).map(|s| hue(palette(&flat(cover.0, cover.1, cover.2), s).panel) as i32 / 8).collect();
+            assert!(pages.len() >= 2, "{cover:?}: {pages:?}");
+        }
     }
 
     #[test]

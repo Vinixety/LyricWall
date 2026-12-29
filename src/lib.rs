@@ -6,13 +6,20 @@ pub mod pause;
 pub mod pictures;
 pub mod raster;
 pub mod scene;
+pub mod sound;
+pub mod study;
 pub mod styles;
 pub mod tap;
+pub mod update;
 
 #[cfg(windows)]
 pub mod desktop;
 #[cfg(windows)]
 pub mod gfx;
+#[cfg(windows)]
+pub mod install;
+#[cfg(windows)]
+pub mod listen;
 #[cfg(windows)]
 pub mod media;
 #[cfg(windows)]

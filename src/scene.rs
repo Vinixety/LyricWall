@@ -3,6 +3,7 @@
 
 use crate::lyrics::is_mark;
 use crate::raster::Shape;
+use crate::sound::Sound;
 use std::rc::Rc;
 
 pub type Rgba = [f32; 4];
@@ -17,18 +18,27 @@ pub enum Style {
     Typed,
     Wall,
     Spiral,
+    Book,
+    Marker,
+    Loud,
+    Stack,
+    Neon,
+    Stars,
 }
 
 impl Style {
-    pub const ALL: [Style; 7] = [Style::Pop, Style::Float, Style::Tower, Style::Playful, Style::Typed, Style::Wall, Style::Spiral];
+    pub const ALL: [Style; 13] = [
+        Style::Pop, Style::Float, Style::Tower, Style::Playful, Style::Typed, Style::Wall, Style::Spiral, Style::Book, Style::Marker,
+        Style::Loud, Style::Stack, Style::Neon, Style::Stars,
+    ];
 
-    /// These two sit on a light background in the song's colour.
+    /// These sit on a light background in the song's colour.
     pub fn light(self) -> bool {
-        matches!(self, Style::Playful | Style::Typed)
+        matches!(self, Style::Playful | Style::Typed | Style::Book | Style::Marker | Style::Loud)
     }
     /// Short name for the settings file.
     pub fn key(self) -> &'static str {
-        ["pop", "float", "tower", "playful", "typed", "wall", "spiral"][self as usize]
+        ["pop", "float", "tower", "playful", "typed", "wall", "spiral", "book", "marker", "loud", "stack", "neon", "stars"][self as usize]
     }
 }
 
@@ -38,6 +48,8 @@ pub enum Face {
     Serif,
     Script,
     Picture,
+    /// Ordinary book letters.
+    Book,
 }
 
 /// Colours taken from the album art.
@@ -54,12 +66,22 @@ pub struct Palette {
     pub ink2: Rgba,
     /// The coloured page that swings over the light background.
     pub panel: Rgba,
+    /// A strong flat page, the text on it, and a paler version of the page.
+    pub loud: [Rgba; 3],
+    /// The highlighter.
+    pub pen: Rgba,
+    /// Three colours that glow on black: strong, almost white, and another one.
+    pub trio: [Rgba; 3],
     /// Moving background colours: dark, main, bright, and two others from the cover.
     pub flow: [Rgba; 5],
     pub light: [Rgba; 5],
 }
 
 impl Palette {
+    /// Songs with a grey cover keep even their "light" pages dark.
+    pub fn night(&self) -> bool {
+        self.light[0][1] < 0.5
+    }
     pub fn mix(&self, o: &Palette, t: f32) -> Palette {
         let m = |a: Rgba, b: Rgba| mix4(a, b, t);
         Palette {
@@ -72,6 +94,9 @@ impl Palette {
             ink: m(self.ink, o.ink),
             ink2: m(self.ink2, o.ink2),
             panel: m(self.panel, o.panel),
+            pen: m(self.pen, o.pen),
+            loud: std::array::from_fn(|i| m(self.loud[i], o.loud[i])),
+            trio: std::array::from_fn(|i| m(self.trio[i], o.trio[i])),
             flow: std::array::from_fn(|i| m(self.flow[i], o.flow[i])),
             light: std::array::from_fn(|i| m(self.light[i], o.light[i])),
         }
@@ -112,6 +137,12 @@ pub enum Fill {
     Text,
     Solid,
     Disc,
+    /// A rectangle with completely round ends.
+    Round,
+    /// A piece of a glowing line. Pieces share their ends, so the line has no seams.
+    Ribbon,
+    /// The uneven stripe of a highlighter pen.
+    Pen,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -132,6 +163,9 @@ pub struct Quad {
     pub alpha: f32,
     /// Extra softness: a blur of 2^soft texture pixels.
     pub soft: f32,
+    /// Text: how torn it looks. Ribbon: how much of it is core instead of glow.
+    /// Pen: which stripe it is.
+    pub extra: f32,
 }
 
 // ---------------------------------------------------------------- helpers
@@ -233,6 +267,7 @@ fn build_quad(
         col_b: col.1,
         alpha: alpha.min(1.0),
         soft,
+        extra: 0.0,
     })
 }
 
@@ -302,6 +337,8 @@ pub struct Stage<'a> {
     pub t: f64,
     pub pal: Palette,
     pub sp: &'a mut dyn Sprites,
+    /// What the music sounds like at this moment.
+    pub sound: Sound,
     pub out: Vec<Quad>,
 }
 
@@ -341,6 +378,53 @@ impl Stage<'_> {
         self.out.extend(build_quad(&self.v, 0, fill, [w, h], [0.0, 0.0, 1.0, 1.0], self.t, l.soft, l.alpha, l.col, &f));
     }
 
+    /// Only the part of a word between two heights (0 = top of the picture, 1 = bottom).
+    pub fn strip(&mut self, s: &Sprite, from: f32, to: f32, l: Look, at: &dyn Fn(f64) -> Pose) {
+        for i in 0..s.glyphs.len() {
+            let g = s.glyphs[i];
+            let dx = middle(s, i) - s.advance * 0.5;
+            let f = |t: f64, x: f32, y: f32| at(t).point(x + dx - g.tex_w * 0.5, y + from * s.h - s.mid);
+            let uv = [g.tex_x / s.w, from, (g.tex_x + g.tex_w) / s.w, to];
+            self.out.extend(build_quad(&self.v, s.id, Fill::Text, [g.tex_w, (to - from) * s.h], uv, self.t, l.soft, l.alpha, l.col, &f));
+        }
+    }
+
+    /// A glowing line through the given points: `core` pixels thick, with a glow that
+    /// reaches `glow` pixels to each side. The colour runs from one end to the other.
+    pub fn ribbon(&mut self, pts: &[[f32; 2]], core: f32, glow: f32, l: Look) {
+        let n = pts.len();
+        if n < 2 || l.alpha <= 0.004 {
+            return;
+        }
+        let half = core * 0.5 + glow;
+        // The line's two edges at every point, square to the line.
+        let side = |i: usize| -> [f32; 2] {
+            let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let len = d[0].hypot(d[1]).max(0.01);
+            [-d[1] / len * half, d[0] / len * half]
+        };
+        for i in 0..n - 1 {
+            let (p, q, sp, sq) = (pts[i], pts[i + 1], side(i), side(i + 1));
+            let at = |c: [f32; 2], s: [f32; 2], k: f32| self.v.project([c[0] + s[0] * k, c[1] + s[1] * k, 0.0]);
+            let (f0, f1) = (i as f32 / (n - 1) as f32, (i + 1) as f32 / (n - 1) as f32);
+            self.out.push(Quad {
+                sprite: 0,
+                fill: Fill::Ribbon,
+                size: [(q[0] - p[0]).hypot(q[1] - p[1]).max(0.01), half * 2.0],
+                pos: [at(p, sp, -1.0), at(q, sq, -1.0), at(p, sp, 1.0), at(q, sq, 1.0)],
+                uv: [0.0, 0.0, 1.0, 1.0],
+                margin: [0.0; 2],
+                blur: [[0.0; 2]; 4],
+                col_a: mix4(l.col.0, l.col.1, f0),
+                col_b: mix4(l.col.0, l.col.1, f1),
+                alpha: l.alpha.min(1.0),
+                soft: 0.0,
+                extra: core * 0.5 / half,
+            });
+        }
+    }
+
     /// A pen stroke through the given points.
     pub fn stroke(&mut self, pts: &[[f32; 2]], width: f32, l: Look) {
         for p in pts.windows(2) {
@@ -353,6 +437,11 @@ impl Stage<'_> {
             }
         }
     }
+}
+
+/// The same colour, but see-through.
+pub fn clear(c: Rgba, a: f32) -> Rgba {
+    [c[0], c[1], c[2], a]
 }
 
 /// Middle of letter `i`, measured from the left end of the word.

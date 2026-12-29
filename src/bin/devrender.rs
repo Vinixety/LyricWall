@@ -32,6 +32,21 @@ fn main() {
     let px = it.next().unwrap().chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
     let mut r = gfx::Renderer::new(art::palette(&art::Image { w: dims[0], h: dims[1], px }, seed)).unwrap();
     let s = r.image_surface(w, h).unwrap();
+    let pages = lyricwall::study::pages(&song);
+    if a[1] == "study" {
+        unsafe {
+            let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
+        }
+        let dir = std::path::Path::new(&a[5]).parent().unwrap().to_path_buf();
+        for n in seed.saturating_sub(7)..=seed + 1 {
+            let f = ["k_sunset", "k_grey", "k_green", "k_pastel", "cover"][n as usize % 5];
+            let ppm = std::fs::read(dir.join(format!("{f}.ppm"))).unwrap();
+            let mut it = ppm.splitn(4, |b| *b == b'\n').skip(1);
+            let d: Vec<usize> = String::from_utf8_lossy(it.next().unwrap()).split(' ').map(|v| v.parse().unwrap()).collect();
+            let px = it.nth(1).unwrap().chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+            r.add_cover(n, 0, &art::Image { w: d[0], h: d[1], px }).unwrap();
+        }
+    }
     let mut out = (a[6] != "-").then(|| std::fs::File::create(&a[6]).unwrap());
     let mut slow: Vec<(f64, f64)> = Vec::new();
     let (t0, t1, fps) = (n(7), n(8), n(9));
@@ -45,11 +60,31 @@ fn main() {
         r.dev.CreateTexture2D(&d, None, Some(&mut t)).unwrap();
         t.unwrap()
     };
+    // The music for the instrumentals: our own little tune, played at song time.
+    let mut ears = lyricwall::sound::Analyser::new(44_100.0);
+    let mut heard = (t0 - 3.0).max(0.0);
+    let mut travel = 0.0;
+    let mut listen = |to: f64| {
+        if to > heard {
+            ears.push(lyricwall::sound::tune(44_100.0, heard, to - heard, 8.0).into_iter());
+            travel += ears.now.speed() * (to - heard);
+            heard = to;
+        }
+        lyricwall::sound::Sound { travel, ..ears.now }
+    };
     let (mut worst, mut total, mut worst_at, mut frames) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0.0, 0);
     for f in 0..=((t1 - t0) * fps).round() as usize {
         let pos = t0 + f as f64 / fps;
+        let sound = listen(pos);
         let c = std::time::Instant::now();
-        r.draw(&s, &gfx::Frame { plan: &plan, pos, clock: 40.0 + pos });
+        if a[1] == "study" {
+            // The song changes at second 6; before that, `tenth argument` covers are done.
+            let (n, since) = if pos < 6.0 { (seed, 100.0) } else { (seed + 1, pos - 6.0) };
+            let spin = [pos as f32 * 3.49, 3.49 / 60.0];
+            r.draw_study(&s, &gfx::Moment { pages: &pages, pos, clock: pos, through: (pos / 76.0) as f32, spin, cover: Some((n, n.saturating_sub(7), since)) }).unwrap();
+        } else {
+            r.draw(&s, &gfx::Frame { plan: &plan, pos, clock: 40.0 + pos, sound });
+        }
         r.end_frame();
         let took = c.elapsed();
         if took > worst {

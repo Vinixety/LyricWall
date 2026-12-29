@@ -1,14 +1,21 @@
 //! Plans which style plays when, and draws the current one.
 
+pub mod book;
 pub mod float;
+pub mod loud;
+pub mod marker;
+pub mod neon;
 pub mod playful;
 pub mod pop;
+pub mod solo;
 pub mod spiral;
+pub mod stack;
+pub mod stars;
 pub mod tower;
 pub mod typed;
 pub mod wall;
 
-use crate::lyrics::{is_cjk, Line, Song, Word};
+use crate::lyrics::{is_cjk, Break, Line, Song, Word};
 use crate::scene::*;
 
 const FILLER: &[&str] = &[
@@ -73,10 +80,15 @@ enum Data {
     Words(Vec<Word>),
     Cards(Vec<playful::Card>),
     Lines(Vec<Line>),
+    Loud(Vec<loud::Card>),
+    Screens(Vec<stack::Screen>),
+    Skies(Vec<Vec<Word>>),
+    Solo(solo::Solo),
 }
 
 pub struct Part {
-    pub style: Style,
+    /// How the lyrics look, or nothing while nobody sings.
+    pub style: Option<Style>,
     pub start: f64,
     seed: u32,
     data: Data,
@@ -98,6 +110,12 @@ pub struct Back {
     pub fade: f32,
     /// 1 on light backgrounds.
     pub light: f32,
+    /// 1 = black in the middle, colours only glow at the edges.
+    pub edge: f32,
+    /// 1 = much darker towards the edges.
+    pub shade: f32,
+    /// How bright the line of light around the screen is.
+    pub rim: f32,
 }
 
 impl Plan {
@@ -109,11 +127,9 @@ impl Plan {
     /// rarely show the same style at once.
     pub fn for_monitor(song: &Song, seed: u32, show: Show, monitor: usize) -> Plan {
         let lines = &song.lines;
-        let groups = match show {
-            Show::All => split(lines, song.card),
-            Show::Only(_) => vec![0..lines.len()],
-        };
+        let groups = split(lines, &song.breaks, show == Show::All);
         let order = order(groups.len() + monitor * 3, seed).split_off(monitor * 3);
+        let salt = seed;
         let seed = seed ^ (monitor as u32).wrapping_mul(0x51D7_348D);
         let mut parts = Vec::new();
         for (n, g) in groups.into_iter().enumerate() {
@@ -127,11 +143,23 @@ impl Plan {
                 Style::Float => Data::Words(chunks(&l, 0.34)),
                 Style::Tower => Data::Words(chunks(&l, 0.30)),
                 Style::Wall => Data::Words(chunks(&l, 0.42)),
+                Style::Marker => Data::Words(chunks(&l, 0.34)),
                 Style::Playful => Data::Cards(playful::cards(&l, seed)),
-                Style::Typed | Style::Spiral => Data::Lines(l),
+                Style::Loud => Data::Loud(loud::cards(&l, seed)),
+                Style::Stack => Data::Screens(stack::screens(&l, 14, 3, seed)),
+                Style::Neon => Data::Screens(stack::screens(&l, 19, 2, u32::MAX)),
+                Style::Stars => Data::Skies(stars::skies(&l)),
+                Style::Typed | Style::Spiral | Style::Book => Data::Lines(l),
             };
-            parts.push(Part { style, start, seed, data });
+            parts.push(Part { style: Some(style), start, seed, data });
         }
+        for (n, b) in song.breaks.iter().enumerate() {
+            let data = Data::Solo(solo::Solo::new(b, &song.title, n + monitor, salt));
+            // Nothing comes before the start of the song.
+            let start = if b.start <= 0.0 { -1e6 } else { b.start };
+            parts.push(Part { style: None, start, seed: (rnd(seed, 5000 + n as u32) * 1e6) as u32, data });
+        }
+        parts.sort_by(|a, b| a.start.total_cmp(&b.start));
         Plan { parts }
     }
 
@@ -139,47 +167,90 @@ impl Plan {
         self.parts.partition_point(|p| p.start <= t)
     }
 
+    /// Nobody sings at this moment, so the picture follows the music.
+    pub fn solo(&self, t: f64) -> bool {
+        self.at(t).checked_sub(1).is_some_and(|i| self.parts[i].style.is_none())
+    }
+
     /// Draws the moment `st.t` and says which background belongs to it.
     pub fn draw(&self, st: &mut Stage) -> Back {
         let n = self.at(st.t);
-        let back = |style: Style| Back {
-            colours: if style.light() { st.pal.light } else { st.pal.flow },
-            fade: (style == Style::Tower) as u8 as f32,
-            light: style.light() as u8 as f32,
-        };
         if n == 0 {
-            return back(self.parts.first().map_or(Style::Pop, |p| p.style));
+            return self.parts.first().map_or(Back::plain(&st.pal), |p| p.back(&st.pal));
         }
         let (part, prev) = (&self.parts[n - 1], n.checked_sub(2).map(|i| &self.parts[i]));
-        let new = back(part.style);
+        let new = part.back(&st.pal);
         let u = ((st.t - part.start) / CHANGE) as f32;
         let Some(prev) = prev.filter(|_| u < 1.0) else {
             part.draw(st);
             return new;
         };
-        let old = back(prev.style);
+        let old = prev.back(&st.pal);
         let from = st.out.len();
         prev.draw(st);
         leave(&mut st.out[from..], u, part.seed % 5);
         part.draw(st);
-        let e = smooth(0.0, 0.8, u);
+        old.mix(&new, smooth(0.0, 0.8, u))
+    }
+}
+
+impl Back {
+    fn plain(pal: &Palette) -> Back {
+        Back { colours: pal.flow, fade: 0.0, light: 0.0, edge: 0.0, shade: 0.0, rim: 0.0 }
+    }
+
+    fn mix(&self, o: &Back, t: f32) -> Back {
+        let m = |a: f32, b: f32| a + (b - a) * t;
         Back {
-            colours: std::array::from_fn(|i| mix4(old.colours[i], new.colours[i], e)),
-            fade: old.fade + (new.fade - old.fade) * e,
-            light: old.light + (new.light - old.light) * e,
+            colours: std::array::from_fn(|i| mix4(self.colours[i], o.colours[i], t)),
+            fade: m(self.fade, o.fade),
+            light: m(self.light, o.light),
+            edge: m(self.edge, o.edge),
+            shade: m(self.shade, o.shade),
+            rim: m(self.rim, o.rim),
         }
     }
 }
 
 impl Part {
+    fn back(&self, pal: &Palette) -> Back {
+        const BLACK: Rgba = [0.0, 0.0, 0.0, 1.0];
+        let b = Back::plain(pal);
+        let dim = |c: [Rgba; 5], k: f32| c.map(|c| mix4(c, BLACK, k));
+        // A page of one colour, with only a breath of the others.
+        let page = |c: Rgba, k: f32| pal.light.map(|l| mix4(c, l, k));
+        match self.style {
+            None => match &self.data {
+                Data::Solo(solo::Solo { kind: solo::Kind::Space, .. }) => Back { colours: dim(pal.flow, 0.80), shade: 0.5, ..b },
+                _ => Back { colours: dim(pal.flow, 0.62), shade: 0.4, ..b },
+            },
+            Some(Style::Tower) => Back { fade: 1.0, ..b },
+            Some(Style::Stack) => Back { edge: 1.0, ..b },
+            Some(Style::Neon | Style::Stars) => Back { colours: dim(pal.flow, 0.93), rim: 1.0, ..b },
+            Some(Style::Book) => Back { colours: page(pal.light[0], 0.45), light: 1.0, shade: 0.35, ..b },
+            Some(Style::Marker) => Back { colours: page(pal.light[1], 0.5), light: 1.0, shade: 1.0, ..b },
+            Some(Style::Loud) => Back { colours: [pal.loud[0]; 5], light: 1.0, ..b },
+            Some(Style::Playful | Style::Typed) => Back { colours: pal.light, light: 1.0, ..b },
+            Some(Style::Pop | Style::Float | Style::Wall | Style::Spiral) => b,
+        }
+    }
+
     fn draw(&self, st: &mut Stage) {
-        match (&self.data, self.style) {
+        let style = self.style.unwrap_or(Style::Pop);
+        match (&self.data, style) {
+            (Data::Solo(s), _) => solo::draw(st, s, self.seed),
             (Data::Pop(s), _) => pop::draw(st, s, self.seed),
             (Data::Cards(c), _) => playful::draw(st, c, self.seed),
+            (Data::Loud(c), _) => loud::draw(st, c, self.seed),
+            (Data::Screens(s), Style::Neon) => neon::draw(st, s, self.seed),
+            (Data::Screens(s), _) => stack::draw(st, s, self.seed),
+            (Data::Skies(s), _) => stars::draw(st, s, self.seed),
             (Data::Words(w), Style::Tower) => tower::draw(st, w, self.seed),
             (Data::Words(w), Style::Wall) => wall::draw(st, w, self.seed),
+            (Data::Words(w), Style::Marker) => marker::draw(st, w, self.seed),
             (Data::Words(w), _) => float::draw(st, w, self.seed),
             (Data::Lines(l), Style::Typed) => typed::draw(st, l, self.seed),
+            (Data::Lines(l), Style::Book) => book::draw(st, l, self.seed),
             (Data::Lines(l), _) => spiral::draw(st, l, self.seed),
         }
     }
@@ -209,8 +280,9 @@ fn leave(quads: &mut [Quad], u: f32, kind: u32) {
     }
 }
 
-/// Cuts the song into pieces of a few lines, at natural pauses.
-fn split(lines: &[Line], card: usize) -> Vec<std::ops::Range<usize>> {
+/// Cuts the song into pieces wherever nobody sings and, for a change of style, also
+/// every few lines, at natural pauses.
+fn split(lines: &[Line], breaks: &[Break], often: bool) -> Vec<std::ops::Range<usize>> {
     let start = |i: usize| lines[i].words.first().map_or(0.0, |w| w.start);
     let end = |i: usize| lines[i].words.last().map_or(0.0, |w| w.end);
     let mut out = Vec::new();
@@ -220,8 +292,9 @@ fn split(lines: &[Line], card: usize) -> Vec<std::ops::Range<usize>> {
         let long = if last { 0.0 } else { start(i + 1) - start(from) };
         let pause = if last { 0.0 } else { start(i + 1) - end(i) };
         let count = i + 1 - from;
-        let cut = last || i + 1 == card || long >= 16.0 || pause > 4.0 || (count >= 4 && long >= 5.0) || (count >= 2 && long >= 9.0) || (count >= 2 && long >= 6.0 && pause > 1.0);
-        if cut {
+        let solo = !last && breaks.iter().any(|b| b.start < start(i + 1) && b.end >= start(i + 1) && b.start > start(from));
+        let change = long >= 16.0 || pause > 4.0 || (count >= 4 && long >= 5.0) || (count >= 2 && long >= 9.0) || (count >= 2 && long >= 6.0 && pause > 1.0);
+        if last || solo || (often && change) {
             out.push(from..i + 1);
             from = i + 1;
         }
@@ -233,22 +306,36 @@ fn split(lines: &[Line], card: usize) -> Vec<std::ops::Range<usize>> {
 /// backgrounds in a row, and everything comes by before anything repeats.
 fn order(n: usize, seed: u32) -> Vec<Style> {
     let mut out: Vec<Style> = Vec::new();
-    let mut round = 0;
+    let mut salt = 0;
+    let mut shuffle = |v: &mut Vec<Style>| {
+        for i in (1..v.len()).rev() {
+            salt += 1;
+            let j = (rnd(seed ^ 0xBEEF, salt) * (i + 1) as f32) as usize;
+            v.swap(i, j.min(i));
+        }
+    };
+    let black = |s: Style| matches!(s, Style::Stack | Style::Neon | Style::Stars);
     while out.len() < n {
-        for attempt in 0..60 {
-            let mut bag = Style::ALL;
-            for i in (1..bag.len()).rev() {
-                let j = (rnd(seed ^ 0xBEEF, round * 1000 + attempt * 10 + i as u32) * (i + 1) as f32) as usize;
-                bag.swap(i, j.min(i));
-            }
-            let clash = |a: Style, b: Style| a == b || (a.light() && b.light());
-            let fine = bag.windows(2).all(|p| !clash(p[0], p[1])) && out.last().is_none_or(|l| !clash(*l, bag[0]));
-            if fine || attempt == 59 {
-                out.extend(bag);
+        let (mut light, mut dark): (Vec<_>, Vec<_>) = Style::ALL.into_iter().partition(|s| s.light());
+        shuffle(&mut light);
+        // The three black ones look alike, so they stay apart.
+        for _ in 0..40 {
+            shuffle(&mut dark);
+            let alike = |a: Style, b: Style| a == b || (black(a) && black(b));
+            if dark.windows(2).all(|p| !alike(p[0], p[1])) && out.last().is_none_or(|l| !alike(*l, dark[0])) {
                 break;
             }
         }
-        round += 1;
+        // Every light one goes in front of a dark one, so rounds always end dark.
+        let mut slots: Vec<Style> = dark.clone();
+        shuffle(&mut slots);
+        slots.truncate(light.len());
+        for d in dark {
+            if slots.contains(&d) {
+                out.extend(light.pop());
+            }
+            out.push(d);
+        }
     }
     out.truncate(n);
     out
@@ -294,7 +381,8 @@ mod tests {
     fn frame(p: &Plan, t: f64, v: View) -> (Vec<Quad>, Back) {
         static PAL: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
         let mut sp = Fake(0);
-        let mut st = Stage { v, t, pal: *PAL.get_or_init(|| art::invented(4)), sp: &mut sp, out: vec![] };
+        let sound = crate::sound::Sound { beat: 0.7, travel: t.max(0.0), ..crate::sound::Sound::calm(t.max(0.0)) };
+        let mut st = Stage { v, t, pal: *PAL.get_or_init(|| art::invented(4)), sp: &mut sp, sound, out: vec![] };
         let b = p.draw(&mut st);
         (st.out, b)
     }
@@ -334,6 +422,12 @@ mod tests {
         typed_is_bounded: Show::Only(Style::Typed),
         wall_is_bounded: Show::Only(Style::Wall),
         spiral_is_bounded: Show::Only(Style::Spiral),
+        book_is_bounded: Show::Only(Style::Book),
+        marker_is_bounded: Show::Only(Style::Marker),
+        loud_is_bounded: Show::Only(Style::Loud),
+        stack_is_bounded: Show::Only(Style::Stack),
+        neon_is_bounded: Show::Only(Style::Neon),
+        stars_is_bounded: Show::Only(Style::Stars),
         mixed_is_bounded: Show::All,
     }
 
@@ -360,38 +454,84 @@ mod tests {
 
     #[test]
     fn styles_take_turns() {
+        let n = Style::ALL.len();
         let mut firsts = std::collections::HashSet::new();
         for seed in 0..300 {
-            let o = order(24, seed);
+            let o = order(4 * n, seed);
             for p in o.windows(2) {
                 assert!(p[0] != p[1] && !(p[0].light() && p[1].light()), "{seed}: {o:?}");
             }
             for s in Style::ALL {
-                assert!(o[..14].iter().filter(|x| **x == s).count() == 2, "{s:?} is missing");
+                assert!(o[..2 * n].iter().filter(|x| **x == s).count() == 2, "{s:?} is missing");
             }
             // The start of the song looks the same before and after the lyrics arrive.
             assert_eq!(order(3, seed), o[..3]);
             firsts.insert(o[0]);
             // Neighbouring monitors.
-            let same = o[..21].iter().zip(&o[3..]).filter(|(a, b)| a == b).count();
+            let same = o[..3 * n].iter().zip(&o[3..]).filter(|(a, b)| a == b).count();
             assert!(same <= 6, "{seed}: {same}");
         }
-        assert_eq!(firsts.len(), 7);
+        assert!(firsts.len() >= n - 1, "{firsts:?}");
     }
 
     #[test]
     fn parts_cover_the_song_and_change_often() {
         let song = demo();
         let p = Plan::new(&song, 9, Show::All);
-        assert!((6..=12).contains(&p.parts.len()), "{}", p.parts.len());
-        for w in p.parts.windows(2) {
+        assert!((6..=14).contains(&p.parts.len()), "{}", p.parts.len());
+        for w in p.parts.windows(2).filter(|w| w[0].start > 0.0) {
             assert!((3.0..17.0).contains(&(w[1].start - w[0].start)));
         }
         // Lines that never pause still get cut.
         let fast: String = (0..60).map(|i| format!("[{:02}:{:02}.00]one two three four\n", i / 60, i % 60)).collect();
         assert!(Plan::new(&parse_lrc(&fast, 62.0).unwrap(), 1, Show::All).parts.len() >= 7);
-        assert_eq!(Plan::new(&song, 9, Show::Only(Style::Wall)).parts.len(), 1);
+        let only = Plan::new(&song, 9, Show::Only(Style::Wall));
+        assert!(only.parts.iter().all(|p| p.style.is_none_or(|s| s == Style::Wall)));
+        assert_eq!(only.parts.len(), 2 * song.breaks.len() - only.parts[0].style.is_none() as usize);
         assert!(Plan::new(&Song::default(), 9, Show::All).parts.is_empty());
+    }
+
+    #[test]
+    fn instrumentals_take_turns_and_never_change_halfway() {
+        let line = |t: usize| format!("[{:02}:{:02}.00]words to sing\n", t / 60, t % 60);
+        let src: String = (0..8).map(|i| line(20 + i * 24) + &line(23 + i * 24)).collect();
+        let song = with_title(Some(&parse_lrc(&src, 230.0).unwrap()), "Title", "Artist", 230.0);
+        assert_eq!(song.breaks.len(), 9);
+        let mut seen = std::collections::HashSet::new();
+        for seed in 0..12 {
+            for monitor in 0..2 {
+                let p = Plan::for_monitor(&song, seed, Show::All, monitor);
+                let kinds: Vec<solo::Kind> = p.parts.iter().filter_map(|p| if let Data::Solo(s) = &p.data { Some(s.kind) } else { None }).collect();
+                assert_eq!(kinds.len(), 9);
+                for w in kinds.windows(2) {
+                    assert!((w[0] == solo::Kind::Space) != (w[1] == solo::Kind::Space), "{kinds:?}");
+                }
+                seen.extend(kinds);
+                assert!(p.solo(5.0) && !p.solo(21.0) && p.solo(35.0) && p.solo(229.0));
+            }
+        }
+        assert_eq!(seen.len(), 4);
+        // Until the lyrics arrive the whole song counts as one instrumental, and the
+        // start must look the same before and after.
+        let before = Plan::new(&with_title(None, "Title", "Artist", 230.0), 5, Show::All);
+        let after = Plan::new(&song, 5, Show::All);
+        let v = View { w: 2560.0, h: 1440.0 };
+        let (a, b) = (frame(&before, 2.0, v), frame(&after, 2.0, v));
+        assert_eq!(a.1, b.1);
+        assert_eq!(a.0.len(), b.0.len());
+        assert!(a.0.iter().zip(&b.0).all(|(a, b)| a.pos == b.pos && a.alpha == b.alpha));
+    }
+
+    #[test]
+    fn something_moves_while_nobody_sings() {
+        let song = with_title(None, "Somebody That I Used to Know", "Gotye", 230.0);
+        for seed in 0..8 {
+            let p = Plan::new(&song, seed, Show::All);
+            for t in [0.6, 3.0, 7.0, 49.0, 53.0, 120.0, 229.0] {
+                let (q, _) = frame(&p, t, View { w: 2560.0, h: 1440.0 });
+                assert!(q.iter().filter(|q| q.alpha > 0.15 && on_screen(q)).count() > 10, "{seed} {t}");
+            }
+        }
     }
 
     #[test]

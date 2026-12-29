@@ -183,14 +183,15 @@ fn watch(shared: &Arc<Shared>, lyr: &Sender<Ask>) -> Result<()> {
                                 if h.finish() != art_hash {
                                     art_hash = h.finish();
                                     art_seq += 1;
-                                    load_art(shared.clone(), b, art_seq, seed);
+                                    let track = shared.lock().track;
+                                    load_art(shared.clone(), b, art_seq, track, seed);
                                 }
                             }
                             Err(e) if art_due.is_empty() => {
                                 log(&format!("cover: {e}"));
                                 art_seq += 1;
                                 art_hash = 0;
-                                shared.edit(|s| (s.palette, s.art_id) = (art::invented(seed), art_seq));
+                                shared.edit(|s| s.paint(art::invented(seed), art_seq, None, s.track));
                             }
                             Err(_) => {}
                         }
@@ -251,7 +252,7 @@ fn cover_bytes(p: &Props) -> Result<Vec<u8>> {
     Ok(b)
 }
 
-fn load_art(shared: Arc<Shared>, bytes: Vec<u8>, seq: u64, seed: u32) {
+fn load_art(shared: Arc<Shared>, bytes: Vec<u8>, seq: u64, track: u64, seed: u32) {
     std::thread::spawn(move || {
         unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
@@ -259,12 +260,12 @@ fn load_art(shared: Arc<Shared>, bytes: Vec<u8>, seq: u64, seed: u32) {
         match decode(&bytes) {
             Ok(img) => {
                 log(&format!("cover: {}x{}", img.w, img.h));
-                let colours = art::palette(&art::unframe(img), seed);
+                let img = art::unframe(img);
+                let colours = art::palette(&img, seed);
                 shared.edit(|s| {
                     // An older, slower cover must not replace a newer one.
                     if seq > s.art_id {
-                        s.palette = colours;
-                        s.art_id = seq;
+                        s.paint(colours, seq, Some(img), track);
                     }
                 });
             }
