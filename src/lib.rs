@@ -47,3 +47,46 @@ pub fn log(s: &str) {
         f(s)
     }
 }
+
+/// Does the work of a thread that is always there. A mistake in it ends up in the log and
+/// the work starts over, instead of closing the whole wallpaper.
+pub fn steady(what: &str, mut work: impl FnMut()) {
+    let mut wait = 1;
+    loop {
+        let begin = std::time::Instant::now();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut work)).is_ok() {
+            return;
+        }
+        if begin.elapsed().as_secs() > 60 {
+            wait = 1;
+        }
+        log(&format!("{what}: starting over"));
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+        wait = (wait * 2).min(60);
+    }
+}
+
+/// Test hook: lets this place fail once if the file `fail-NAME.txt` exists.
+#[cfg(all(windows, feature = "dev"))]
+pub fn trip(name: &str) {
+    let Some(d) = std::env::var_os("LOCALAPPDATA") else { return };
+    if std::fs::remove_file(std::path::Path::new(&d).join("LyricWall").join(format!("fail-{name}.txt"))).is_ok() {
+        if name == "hard" {
+            unsafe { std::ptr::write_volatile(std::hint::black_box(8usize) as *mut u32, 1) }
+        }
+        panic!("on purpose, in {name}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_mistake_is_not_the_end() {
+        let mut n = 0;
+        super::steady("test", || {
+            n += 1;
+            assert!(n > 1);
+        });
+        assert_eq!(n, 2);
+    }
+}

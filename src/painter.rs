@@ -17,6 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Music paused for this long: hand the desktop back to the normal wallpaper.
 const LINGER: f64 = 8.0;
+/// Spotify is gone for this long. Between two songs that can also happen for a moment.
+const GONE: f64 = 4.0;
 const FADE_IN: f64 = 0.8;
 const FADE_OUT: f64 = 0.35;
 /// How often to look for maximised apps.
@@ -121,6 +123,8 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
     let (mut study_on, mut dip, mut no_desk) = (shared.lock().prefs.study, 1.0f64, false);
 
     loop {
+        #[cfg(feature = "dev")]
+        ["painter", "hard"].iter().for_each(|n| crate::trip(n));
         let begin = now();
         let dt = (begin - last).min(0.1);
         last = begin;
@@ -144,7 +148,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
         if s.present && s.clock.playing() {
             busy = begin;
         }
-        let music = s.present && !s.locked && begin - busy < LINGER;
+        let music = !s.locked && begin - busy < if s.present { LINGER } else { GONE };
         let (cur_art, prefs, seed) = (s.art_id, s.prefs, s.seed);
         let (palette, song, song_id) = (s.palette, s.song.clone(), s.song_id);
         let at = s.clock.position(begin);

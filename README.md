@@ -86,7 +86,7 @@ Once a day LyricWall looks at the `update` folder of [its page on GitHub](https:
   - from `lrclib.net`: up to six searches per song with the title and artist;
   - from `unison.betterlyrics.org`: at most one question per song with the title, artist and length;
   - from `raw.githubusercontent.com`: once a day, for updates. This sends nothing about you or your music.
-- **Files:** `%LOCALAPPDATA%\LyricWall` holds `settings.txt`, `log.txt`, lyrics you added or timed yourself (`lyrics`), the learned times (`times`, one small file per song), and a copy of `LyricWall.exe`, which is the one that updates itself and starts with Windows, so you can delete the download. The log lists the songs played and the apps that paused the wallpaper since the last start. None of it leaves your PC.
+- **Files:** `%LOCALAPPDATA%\LyricWall` holds `settings.txt`, `log.txt` and `log-before.txt`, lyrics you added or timed yourself (`lyrics`), the learned times (`times`, one small file per song), and a copy of `LyricWall.exe`, which is the one that updates itself and starts with Windows, so you can delete the download. The log lists the songs played and the apps that paused the wallpaper since the last start, and what went wrong, if anything did; `log-before.txt` is the one from the start before. None of it leaves your PC.
 - **Registry:** one `Run` entry, only while "Start with Windows" is ticked.
 - No admin rights, no account, no tracking.
 

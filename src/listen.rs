@@ -42,39 +42,43 @@ pub fn start(shared: Arc<Shared>, mut also: Listener) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let mut failures = 0u32;
-        loop {
-            let wanted = || {
-                let s = shared.lock();
-                s.active && s.present && s.prefs.hear && s.clock.playing()
-            };
-            if shared.lock().quit {
-                return;
-            }
-            if !wanted() {
-                std::thread::sleep(Duration::from_millis(200));
-                continue;
-            }
-            let Some(pid) = spotify() else {
-                std::thread::sleep(Duration::from_secs(3));
-                continue;
-            };
-            let begin = now();
-            match hear(pid, &wanted, &mut also) {
-                Ok(()) => failures = 0,
-                Err(e) => {
-                    if failures < 3 {
-                        log(&format!("sound: {e}"));
-                    }
-                    failures += 1;
+        crate::steady("sound", || {
+            let mut failures = 0u32;
+            loop {
+                #[cfg(feature = "dev")]
+                crate::trip("sound");
+                let wanted = || {
+                    let s = shared.lock();
+                    s.active && s.present && s.prefs.hear && s.clock.playing()
+                };
+                if shared.lock().quit {
+                    return;
                 }
+                if !wanted() {
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                let Some(pid) = spotify() else {
+                    std::thread::sleep(Duration::from_secs(3));
+                    continue;
+                };
+                let begin = now();
+                match hear(pid, &wanted, &mut also) {
+                    Ok(()) => failures = 0,
+                    Err(e) => {
+                        if failures < 3 {
+                            log(&format!("sound: {e}"));
+                        }
+                        failures += 1;
+                    }
+                }
+                if now() - begin > 20.0 {
+                    failures = 0;
+                }
+                // Not available on this computer, or Spotify is restarting.
+                std::thread::sleep(Duration::from_secs([0, 2, 5, 30, 120][failures.min(4) as usize]));
             }
-            if now() - begin > 20.0 {
-                failures = 0;
-            }
-            // Not available on this computer, or Spotify is restarting.
-            std::thread::sleep(Duration::from_secs([0, 2, 5, 30, 120][failures.min(4) as usize]));
-        }
+        })
     });
 }
 
@@ -82,12 +86,14 @@ pub fn start(shared: Arc<Shared>, mut also: Listener) {
 /// remembers them in `dir`. Has its own thread, so the sound never has to wait.
 pub fn learner(shared: Arc<Shared>, live: Arc<Live>, dir: PathBuf) -> Listener {
     let (tx, rx) = sync_channel::<(Vec<f32>, f64)>(300);
-    std::thread::spawn(move || {
-        let mut pupil = Pupil::new(live);
+    std::thread::spawn(move || crate::steady("learning", || {
+        let mut pupil = Pupil::new(live.clone());
         // The song that was learned last.
         let learned = Arc::new(AtomicU64::new(0));
         let mut last = 0.0;
         loop {
+            #[cfg(feature = "dev")]
+            crate::trip("learning");
             let got = rx.recv_timeout(Duration::from_secs(1));
             if matches!(got, Err(RecvTimeoutError::Disconnected)) {
                 return;
@@ -127,7 +133,7 @@ pub fn learner(shared: Arc<Shared>, live: Arc<Live>, dir: PathBuf) -> Listener {
                 pupil.hear(&sound, pos).into_iter().for_each(|h| work(h, track));
             }
         }
-    });
+    }));
     Box::new(move |s, at| {
         let mono = s.chunks_exact(2).map(|c| (c[0] as f32 + c[1] as f32) / 65536.0).collect();
         let _ = tx.try_send((mono, at));

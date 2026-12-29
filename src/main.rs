@@ -28,7 +28,8 @@ mod app {
     use std::sync::{Arc, Mutex};
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::*;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
+    use windows::Win32::System::LibraryLoader::*;
     use windows::Win32::System::Registry::*;
     use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
     use windows::Win32::System::Threading::*;
@@ -159,6 +160,8 @@ mod app {
     }
 
     fn start_log() {
+        // The one before tells what happened if LyricWall had to be started again.
+        let _ = std::fs::rename(folder().join("log.txt"), folder().join("log-before.txt"));
         let f = std::fs::File::create(folder().join("log.txt")).ok();
         let f = Mutex::new((f, 0));
         let _ = lyricwall::LOGGER.set(Box::new(move |s| {
@@ -172,6 +175,45 @@ mod app {
                 }
             }
         }));
+    }
+
+    /// What went wrong goes to the log, with the place in the program.
+    fn watch_out() {
+        std::panic::set_hook(Box::new(|p| {
+            let what = p.payload();
+            let what = what.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| what.downcast_ref::<String>().cloned()).unwrap_or_default();
+            log(&format!("ERROR at {}: {what}", p.location().map(|l| l.to_string()).unwrap_or_default()));
+        }));
+        unsafe {
+            SetUnhandledExceptionFilter(Some(crashed));
+        }
+    }
+
+    /// The last thing that runs when Windows ends LyricWall because of an error, for
+    /// example in a graphics driver. Starts it again, unless it had only just started.
+    unsafe extern "system" fn crashed(e: *const EXCEPTION_POINTERS) -> i32 {
+        static ONCE: AtomicU32 = AtomicU32::new(0);
+        if ONCE.swap(1, Relaxed) == 0 {
+            let r = &*(*e).ExceptionRecord;
+            // Where it happened: in which file, and how far into it.
+            let mut m = HMODULE::default();
+            let at = r.ExceptionAddress as usize;
+            let _ = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, PCWSTR(at as *const u16), &mut m);
+            let mut b = [0u16; 512];
+            let n = GetModuleFileNameW(Some(m), &mut b) as usize;
+            let file = String::from_utf16_lossy(&b[..n]);
+            let file = file.rsplit('\\').next().unwrap_or_default();
+            log(&format!("CRASH {:#x} in {file} at {:#x}, thread {}", r.ExceptionCode.0, at.wrapping_sub(m.0 as usize), GetCurrentThreadId()));
+            if now() > 60.0 && !DEMO.load(Relaxed) {
+                if let Ok(me) = std::env::current_exe() {
+                    if std::process::Command::new(me).arg("--again").spawn().is_ok() {
+                        // Make room for it at once.
+                        let _ = TerminateProcess(GetCurrentProcess(), 1);
+                    }
+                }
+            }
+        }
+        0 // let Windows go on as usual
     }
 
     // ------------------------------------------------------------ start with Windows
@@ -751,13 +793,13 @@ mod app {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let given = |s: &str| std::env::args().any(|a| a == s);
-            let (is_demo, updated) = (given("--demo"), given("--updated"));
-            if !is_demo && !updated && newer_at_home() {
+            let (is_demo, updated, again) = (given("--demo"), given("--updated"), given("--again"));
+            if !is_demo && !updated && !again && newer_at_home() {
                 return;
             }
             let mut one = CreateMutexW(None, false, w!("LyricWall.single"));
             let mut running = GetLastError() == ERROR_ALREADY_EXISTS;
-            for _ in 0..if updated { 40 } else { 0 } {
+            for _ in 0..if updated || again { 40 } else { 0 } {
                 // The version before is just closing.
                 if !running {
                     break;
@@ -775,6 +817,10 @@ mod app {
                 return;
             }
             start_log();
+            watch_out();
+            if again {
+                log("started again after an error, see log-before.txt");
+            }
             TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
             log(concat!("LyricWall ", env!("CARGO_PKG_VERSION")));
             if replaced {
@@ -827,7 +873,7 @@ mod app {
             let live = std::sync::Arc::new(learn::Live::default());
             let (s, l) = (shared.clone(), live.clone());
             std::thread::spawn(move || {
-                painter::run(s, l, |id| post(WM_ADOPTED, id));
+                lyricwall::steady("painter", || painter::run(s.clone(), l.clone(), |id| post(WM_ADOPTED, id)));
                 post(WM_STOPPED, 0);
             });
             if is_demo {

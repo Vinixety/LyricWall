@@ -64,6 +64,21 @@ impl Script {
         self.starts.len()
     }
 
+    /// Only the lines that are over by the moment `t`. `None` = nearly nothing is.
+    pub fn until(&self, t: f64) -> Option<Script> {
+        // The last line is over when nobody knows, so give it a few seconds.
+        let over = |l: usize| self.first.get(l + 1).map_or(self.expected[self.words() - 1] + 1.0, |w| self.expected[*w]) <= t;
+        let lines = (0..self.first.len()).take_while(|l| over(*l)).count();
+        let Some(words) = self.first.get(lines).copied() else { return Some(self.clone()) };
+        (words >= 2).then(|| Script {
+            sounds: self.sounds[..self.starts[words] - 1].to_vec(),
+            starts: self.starts[..words].to_vec(),
+            line: self.line[..words].to_vec(),
+            first: self.first[..lines].to_vec(),
+            expected: self.expected[..words].to_vec(),
+        })
+    }
+
     /// When each sound can be sung if the lines' times are about right.
     fn limits(&self) -> (Vec<f64>, Vec<f64>) {
         let line = |l: usize| self.first.get(l).map(|w| self.expected[*w]);
@@ -378,6 +393,11 @@ impl Heard {
         self.known[i] = true;
     }
 
+    /// The song was heard up to here.
+    pub fn end(&self) -> f64 {
+        self.rows.len() as f64 * STEP
+    }
+
     /// How much of the time between two moments was heard, 0 to 1.
     pub fn share(&self, from: f64, to: f64) -> f64 {
         let (a, b) = ((from.max(0.0) / STEP) as usize, (to / STEP) as usize);
@@ -422,6 +442,9 @@ fn path(s: &Script, h: &Heard, near: bool) -> Option<Vec<(usize, usize)>> {
         }
         // Everything still has to fit in after this moment.
         let low = low.max(places.saturating_sub(2 * (len - t) + 2));
+        if low > high {
+            return None;
+        }
         next[low.saturating_sub(8)..(high + 9).min(places)].fill(NO);
         let quiet = h.at(t, NOTHING as u8);
         for j in low..=high {

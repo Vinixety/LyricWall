@@ -254,7 +254,7 @@ impl Pupil {
         // Work it out during the last seconds of the song.
         let l = self.lesson.as_ref()?;
         let last = l.script.expected.last()?;
-        let end = l.task.duration - 3.0;
+        let end = l.task.duration - if *last > l.task.duration - 6.0 { 1.0 } else { 3.0 };
         if pos > if l.task.near { end.min(last + 12.0) } else { end } { self.finish() } else { None }
     }
 }
@@ -263,17 +263,25 @@ impl Homework {
     /// Works out the times. `None` if these lyrics are not what was sung, or if it was
     /// not possible to tell. Takes about a third of a second.
     pub fn solve(&self) -> Option<Song> {
-        let found = align(&self.script, &self.heard, self.task.near)?;
+        // Lines at the very end that were not heard any more keep their written times.
+        let all = &self.script;
+        let script = if self.task.near { all.until(self.heard.end())? } else { all.clone() };
+        let found = align(&script, &self.heard, self.task.near)?;
         crate::log(&format!("learning: \"{}\" fits {:.2}, clearness {:.2}", self.task.title, found.fit, found.clear));
-        if found.fit < FITS || found.clear < CLEAR || self.script.words() < 12 {
+        if found.fit < FITS || found.clear < CLEAR || script.words() < 12 {
             return None;
         }
-        let given: Vec<f64> = self.script.expected.clone();
-        let mut times = found.words;
+        self.timed(script.words(), &found.words)
+    }
+
+    /// The song with these times for its first `heard` words.
+    fn timed(&self, heard: usize, times: &[(f64, f64)]) -> Option<Song> {
+        let given = &self.script.expected;
+        let mut times = times[..heard].to_vec();
         if self.task.song.word_synced {
             // Somebody has timed the words already. Trust that, and only check whether
             // all of it is a little early or late here.
-            let mut off: Vec<f64> = times.iter().zip(&given).map(|(t, g)| t.0 - g).collect();
+            let mut off: Vec<f64> = times.iter().zip(given).map(|(t, g)| t.0 - g).collect();
             let all = off.clone();
             off.sort_by(f64::total_cmp);
             let shift = off[off.len() / 2];
@@ -281,8 +289,16 @@ impl Homework {
             if alike > 0.75 && shift.abs() < 1.5 {
                 let shift = if shift.abs() < 0.03 { 0.0 } else { shift };
                 let words = self.task.song.lines.iter().flat_map(|l| &l.words);
-                times = words.map(|w| ((w.start + shift).max(0.0), w.end + shift)).collect();
+                times = words.map(|w| ((w.start + shift).max(0.0), w.end + shift)).take(heard).collect();
             }
+        }
+        // The rest is as late as the words before it were.
+        let mut off: Vec<f64> = times.iter().zip(given).rev().take(12).map(|(t, g)| t.0 - g).collect();
+        off.sort_by(f64::total_cmp);
+        let (shift, after) = (off[off.len() / 2], times[times.len() - 1].0);
+        for w in self.task.song.lines.iter().flat_map(|l| &l.words).skip(times.len()) {
+            let start = (w.start + shift).max(after);
+            times.push((start, (w.end + shift).max(start + 0.05)));
         }
         let mut song = (*self.task.song).clone();
         let mut t = times.into_iter();
@@ -420,6 +436,41 @@ mod tests {
         assert!(remembered(&dir, "Boats", "Some, One", 60.0).is_none());
         assert!(forget(&dir, "Boats: \"live\"", "Some, One") && !forget(&dir, "Boats: \"live\"", "Some, One"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Songs that are sung until they end, and songs that are cut off (Spotify can blend
+    /// into the next one). Working out the times must cope with every end.
+    #[test]
+    fn a_song_may_end_anywhere() {
+        use crate::ears::{CLASSES, NOTHING};
+        let mut text: String = (0..20).map(|i| format!("[{:02}:{:02}.00]I was walking down the road\n", (10 + i * 4) / 60, (10 + i * 4) % 60)).collect();
+        text += "[01:32.00]and I will never let you go away from me again\n";
+        let song = Arc::new(parse_lrc(&text, 100.0).unwrap());
+        let words: Vec<_> = song.lines.iter().flat_map(|l| &l.words).cloned().collect();
+        let script = Script::new(&song).unwrap();
+        for tenth in (780..1000).step_by(4) {
+            for near in [true, false] {
+                let (end, mut heard, mut x) = (tenth as f64 / 10.0, Heard::default(), 7u32);
+                for i in 0..(end / STEP) as usize {
+                    let r: [f32; CLASSES] = std::array::from_fn(|c| {
+                        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                        let v = (x >> 16 & 0x7fff) as f32 / 32768.0;
+                        if c == NOTHING { -0.3 * v } else { -2.0 - 8.0 * v }
+                    });
+                    heard.add(i as f64 * STEP, &r);
+                }
+                let task = Task { song: song.clone(), title: "T".into(), artist: "A".into(), duration: 100.0, near, known: false };
+                let h = Homework { task, script: script.clone(), heard };
+                let _ = h.solve();
+                // Noise is no singing, so look past the check for that.
+                if near {
+                    let s = h.timed(h.script.until(end).unwrap().words(), &h.script.until(end).and_then(|s| align(&s, &h.heard, true)).unwrap().words).unwrap();
+                    let got: Vec<_> = s.lines.iter().flat_map(|l| &l.words).collect();
+                    assert!(got.len() == words.len() && got.windows(2).all(|w| w[0].start <= w[1].start), "{end}");
+                    assert!(got.iter().zip(&words).all(|(g, w)| (g.start - w.start).abs() < 6.0 && g.end > g.start), "{end}");
+                }
+            }
+        }
     }
 
     #[test]

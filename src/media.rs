@@ -28,18 +28,18 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 pub fn start(shared: Arc<Shared>) {
     let (tx, rx) = channel();
     let s = shared.clone();
-    std::thread::spawn(move || lyrics_thread(s, rx));
+    std::thread::spawn(move || crate::steady("lyrics", || lyrics_thread(s.clone(), &rx)));
     std::thread::spawn(move || {
         unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
         }
-        loop {
+        crate::steady("media", || loop {
             if let Err(e) = watch(&shared, &tx) {
                 log(&format!("media: {e}; retrying"));
             }
             shared.edit(|s| s.present = false);
             std::thread::sleep(Duration::from_secs(3));
-        }
+        });
     });
 }
 
@@ -301,7 +301,7 @@ pub fn lyrics_only(shared: &Arc<Shared>, id: u64, title: &str, artist: &str) {
     let s = shared.clone();
     let _ = tx.send(Ask::Song { id, title: title.into(), artist: artist.into() });
     std::thread::spawn(move || {
-        lyrics_thread(s, rx);
+        crate::steady("lyrics", || lyrics_thread(s.clone(), &rx));
         drop(tx);
     });
 }
@@ -310,7 +310,7 @@ pub enum Ask {
     Song { id: u64, title: String, artist: String },
 }
 
-fn lyrics_thread(shared: Arc<Shared>, rx: Receiver<Ask>) {
+fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
     struct Job {
         id: u64,
         title: String,
@@ -331,6 +331,8 @@ fn lyrics_thread(shared: Arc<Shared>, rx: Receiver<Ask>) {
     let mut job: Option<Job> = None;
     let mut cache: VecDeque<((String, String), Found)> = VecDeque::new();
     loop {
+        #[cfg(feature = "dev")]
+        crate::trip("lyrics");
         match rx.recv_timeout(Duration::from_millis(if job.is_some() { 400 } else { 60_000 })) {
             Ok(Ask::Song { id, title, artist }) => {
                 let key = (title.clone(), artist.clone());
