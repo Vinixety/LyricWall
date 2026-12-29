@@ -1,8 +1,10 @@
 //! The only network code in the program. HTTPS requests, all of them plain downloads:
 //!  * to LRCLIB, one to six per song, containing the song title and artist;
+//!  * to Unison, at most one per song, containing the title, artist and length;
 //!  * to LyricWall's page on GitHub, once a day, for updates. These contain nothing.
 
 use crate::find::Query;
+use crate::unison;
 use std::ffi::c_void;
 use windows::core::{Error, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::*;
@@ -45,6 +47,16 @@ pub fn search(q: &Query) -> Result<String, String> {
         Query::Words(w) => format!("/api/search?q={}", encode(w)),
     };
     fetch(HOST, &path, 16 << 20).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Unison's best lyrics for a song, as JSON text. An empty answer means it has none.
+pub fn unison(title: &str, artist: &str, duration: f64) -> Result<String, String> {
+    let Some(Query::Fields { title, artist }) = unison::query(title, artist) else { return Ok(String::new()) };
+    let path = format!("/lyrics?song={}&artist={}&duration={:.0}", encode(&title), encode(&artist), duration);
+    match fetch(unison::HOST, &path, 4 << 20) {
+        Err(e) if e == "HTTP 404" => Ok(String::new()),
+        r => r.map(|b| String::from_utf8_lossy(&b).into_owned()),
+    }
 }
 
 /// Which version of LyricWall is the newest.

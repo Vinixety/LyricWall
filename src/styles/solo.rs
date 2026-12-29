@@ -284,4 +284,9 @@ fn name(st: &mut Stage, title: &[String], from: f64, until: f64, seed: u32) {
     if let Some(a) = artist {
         row(st, a, small, top + lines.len() as f32 * pitch + small * 1.05, (pal.lead, pal.lead), 0.030, 7);
     }
+    // Who made the lyrics.
+    if let Some(c) = title.get(2) {
+        let em = st.fit(c, Face::Sans, v.w * 0.60, v.h * 0.022);
+        row(st, c, em, v.h * 0.40, (pal.lead, pal.lead), 0.012, 8);
+    }
 }

@@ -5,6 +5,7 @@ use super::{chunks, filler};
 use crate::lyrics::{Line, Word};
 use crate::pictures;
 use crate::scene::*;
+use crate::styles::LEAD;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Trick {
@@ -41,8 +42,8 @@ pub fn cards(lines: &[Line], seed: u32) -> Vec<Card> {
     let mut swapped = f64::MIN;
     for (i, w) in words.iter().enumerate() {
         let k = i as u32;
-        let (start, hold) = (w.start - 0.05, w.end + 2.2);
-        let end = words.get(i + 1).map_or(hold, |n| (n.start - 0.05).min(hold)).max(start + 0.1);
+        let (start, hold) = (w.start - LEAD, w.end + 2.2);
+        let end = words.get(i + 1).map_or(hold, |n| (n.start - LEAD).min(hold)).max(start + 0.1);
         let len = w.text.chars().count();
         let mut can = vec![Slam, Halves];
         if end - start > 0.45 {
@@ -82,6 +83,8 @@ fn stretch(text: &str, more: usize) -> Option<(String, std::ops::Range<usize>)> 
 }
 
 const WIPE: f64 = 0.17;
+/// How strongly a word on the card shows before it is sung.
+const WAIT: f32 = 0.16;
 
 pub fn draw(st: &mut Stage, cards: &[Card], seed: u32) {
     let (v, t, pal) = (st.v, st.t, st.pal);
@@ -131,7 +134,8 @@ pub fn draw(st: &mut Stage, cards: &[Card], seed: u32) {
             let kick = if c.trick == Trick::Slam { 0.75 } else { 0.30 };
             let first = st.out.len();
             let at = move |t: f64| exit(t, pose(0.0, 0.0).scale((1.0 + kick * beat(t)) * creep(t)).roll(lean));
-            st.letter(&s, 0, look.alpha(smooth(0.0, 0.05, age(t, start))), &at);
+            let cut = st.slices(&s, &c.word, Face::Sans, false);
+            st.sung(&s, &cut, WAIT, look.alpha(smooth(0.0, 0.05, age(t, start))), &at);
             if c.trick == Trick::Torn {
                 // Another tear several times a second.
                 let turn = ((t - start) * 8.0) as u32 % 7;
@@ -179,24 +183,27 @@ pub fn draw(st: &mut Stage, cards: &[Card], seed: u32) {
             }
             let em = st.fit(text, Face::Sans, v.w * 0.54, v.h * 0.30);
             let Some(s) = st.sp.sprite(text, Face::Sans, em as u32, false) else { return };
-            st.letter(&s, 0, look, &move |t| exit(t, pose(0.0, 0.0).scale(1.0 + 0.45 * beat(t))));
+            let cut = st.slices(&s, &c.word, Face::Sans, false);
+            st.sung(&s, &cut, WAIT, look, &move |t| exit(t, pose(0.0, 0.0).scale(1.0 + 0.45 * beat(t))));
         }
         Trick::Halves => {
             let em = st.fit(text, Face::Sans, v.w * 0.84, v.h * 0.60);
             let Some(s) = st.sp.sprite(text, Face::Sans, em as u32, false) else { return };
+            let words = st.slices(&s, &c.word, Face::Sans, false);
             let cut = (s.mid / s.h).clamp(0.2, 0.8);
-            for (a, b, side) in [(0.0, cut, -1.0f32), (cut, 1.0, 1.0)] {
+            for (part, side) in [([0.0, cut], -1.0f32), ([cut, 1.0], 1.0)] {
                 let at = move |t: f64| {
                     let e = 1.0 - ease(t, start, 0.20);
                     // They never quite line up again.
                     exit(t, pose(side * (v.w * 0.75 * e * e + em * 0.022), 0.0).scale(creep(t)).roll(lean))
                 };
-                st.strip(&s, a, b, look, &at);
+                st.strip(&s, &words, WAIT, part, look, &at);
             }
         }
         Trick::Echo => {
             let em = st.fit(text, Face::Sans, v.w * 0.66, v.h * 0.40);
             let Some(s) = st.sp.sprite(text, Face::Sans, em as u32, false) else { return };
+            let cut = st.slices(&s, &c.word, Face::Sans, false);
             for j in (0..=3).rev() {
                 let far = j as f32;
                 let col = if j == 0 { word } else { mix4(pale, page, 0.22 * (far - 1.0)) };
@@ -204,7 +211,8 @@ pub fn draw(st: &mut Stage, cards: &[Card], seed: u32) {
                     let e = ease(t, start + 0.04 * j as f64, 0.45);
                     exit(t, pose(0.0, -far * v.h * 0.115 * e).scale((1.0 + 0.16 * far * e) * (1.0 + 0.3 * beat(t))).roll(lean))
                 };
-                st.letter(&s, 0, ink(col).alpha(gone), &at);
+                // The copies behind only spread out once the word is sung.
+                st.sung(&s, &cut, if j == 0 { WAIT } else { 0.0 }, ink(col).alpha(gone), &at);
             }
         }
     }

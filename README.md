@@ -4,53 +4,91 @@ Synced lyrics as a live wallpaper on Windows 11, behind your desktop icons, foll
 
 ## Use
 
-1. Run `LyricWall.exe`. There is no installer. From then on it opens by itself when your PC starts.
+1. Run `LyricWall.exe`. There is no installer. From then on it opens by itself when your PC starts, and updates itself.
 2. Windows may say "Windows protected your PC", because the file is not signed with a paid certificate. Choose *More info*, then *Run anyway*, or build it yourself (below).
 3. Play something in Spotify. Right-click the LyricWall icon near the clock for the menu.
 
-To preview it without Spotify, run `LyricWall.exe --demo` from a terminal. The demo keeps playing around open windows, and changes made in it are not saved.
+**Study mode:** press `Ctrl+Alt+S` for a calm desk with your album cover, a turning record and the lyrics written on the wall. Press it again to go back. It is also in the menu.
 
-To update, just open the new `LyricWall.exe`. It closes the old one, keeps your settings and is the version that starts with Windows from then on.
+To preview LyricWall without Spotify, run `LyricWall.exe --demo` from a terminal. The demo keeps playing around open windows, and changes made in it are not saved.
 
 | Menu | What it does |
 | --- | --- |
-| Everything | On by default. A new style every few lines, in a different order for every song |
-| Big pop words, Floating words, Word tower, Playful letters, Typewriter and doodles, Word wall, Spiral | Stay with one style |
-| Lyrics 0.1 s earlier / later | Fixes timing if the words feel off (Bluetooth headphones, for example) |
-| Time this song by tapping... | Gives a song exact timing, see "Lyrics" |
-| Show lyrics that have no timing | On by default, see "Lyrics" |
+| Study mode | The desk, on all monitors |
+| Look | "Everything" changes the look every few lines, in a different order for every song. Or stay with one: Big pop words, Floating words, Word tower, Playful letters, Typewriter and doodles, Word wall, Spiral, Book page, Marked paragraph, Loud cards, Stacked lines, Neon sentences, Constellations |
+| Timing: Lyrics 0.1 s earlier / later | Fixes timing if everything feels off (Bluetooth headphones, for example) |
+| Timing: Time this song by tapping... | Gives a song times by hand, see "Lyrics" |
+| Timing: Learn this song's timing again | Forgets what was learned about this song and listens again |
+| Timing: Show lyrics that have no timing | On by default, see "Lyrics" |
+| Follow Spotify's sound | On by default. Hears the beat and the singer, see "What it hears" |
 | Start with Windows | On from the first time you open LyricWall. Untick it and it stays off |
+| Update by itself | On by default, see "Updates" |
 | Add my own lyrics... | Opens the folder for your own files, see "Lyrics" |
 
-The background is a slow moving gradient made from the colours of the album cover. Playful letters and Typewriter sit on a light version of those colours. Black, white and grey covers get a dark background with one neon colour, always the same one for the same song.
+**Colours** come from the album cover, and are adjusted until they go together: hues are moved to a harmony and clashing pairs such as neon green on maroon are replaced. Some looks sit on a light version of the colours. Black, white and grey covers get a dark background with one neon colour, always the same one for the same song.
+
+**While nobody sings** you see the title and artist, then sound bars, a ring, waves or a flight through space that move to the music. Each instrumental shows one of them, and the next one another.
 
 ## Lyrics
 
-Lyrics come from [LRCLIB](https://lrclib.net), a free database that people fill in themselves. If the first search finds nothing, LyricWall tries again with a simpler title, in the other alphabet (Latin or Cyrillic), and by artist. The menu says what was found:
+Lyrics come from [LRCLIB](https://lrclib.net), a free database that people fill in themselves. If the first search finds nothing, LyricWall tries again with a simpler title, in the other alphabet (Latin or Cyrillic), and by artist. If LRCLIB has no times for every word, [Unison](https://unison.betterlyrics.org) is asked once as well. The title card and the menu then say who submitted the lyrics.
 
-- **Timed word by word:** exact.
-- **Timed line by line:** each line starts at the right time and the words inside it are estimated, typically within about 0.3 seconds.
-- **Without times:** LRCLIB has the words but nobody has timed them. LyricWall spreads them over the song, so lines are often 5 to 15 seconds off. You can fix that by tapping (below), or untick "Show lyrics that have no timing" to see the title and artist instead.
+Most lyrics only say when each *line* begins. LyricWall works out the words itself:
 
-**Time a song by tapping:** choose "Time this song by tapping..." while the song is on. Press Space to start it from the beginning, then press Space each time a new line starts. Backspace goes back one line, the right arrow skips a line that is not sung, Enter saves what you have so far and Esc stops without saving. The keys only work while that window is in front. Your timing is saved on your PC and used from then on.
+- **The first time you play a song** it listens along. Words wait when the singer pauses and catch up when the singer is ahead. It has to guess a moment ahead, so some words are still early or late.
+- **During the last seconds of the song** it works out when every single word was sung and remembers it. From the second time on, words come when they are sung. This needs the song to be played through once, with the wallpaper visible.
+- **Spotify's clock is not always exact.** For songs whose word times are known, LyricWall listens to the first 30 words or so to see how far off it is, and moves the lyrics by that much.
+- If the lyrics do not fit what was sung, nothing is remembered.
+- Lyrics without any times are spread over the song at first, so lines can be many seconds off, and are right from the second time on.
 
-To use your own lyrics, choose "Add my own lyrics..." and save a file named `Artist - Title.lrc` there. It is used the next time the song starts. A `.txt` file with only the words also works, with estimated timing.
+Measured on 20 songs in English, French, German and Spanish that the recognition was not trained on:
+
+| Shown within 0.2 s of being sung | All words | Words after a pause inside a line |
+| --- | --- | --- |
+| Without listening (version 1.3.1) | 49 % | 10 % |
+| First time | 57 % | 25 % |
+| From the second time on | 90 % | 81 % |
+
+In one of the 20 songs the singer was too hard to hear, so nothing was remembered.
+
+It can read lyrics in Latin, Cyrillic and Greek letters aloud. For other scripts, such as Japanese, the words inside a line are estimated.
+
+**Time a song by tapping:** choose "Time this song by tapping..." while the song is on. Press Space to start it from the beginning, then press Space each time a new line starts. Backspace goes back one line, the right arrow skips a line that is not sung, Enter saves what you have so far and Esc stops without saving. The keys only work while that window is in front.
+
+To use your own lyrics, choose "Add my own lyrics..." and save a file named `Artist - Title.lrc` there. It is used the next time the song starts. A `.txt` file with only the words also works.
+
+## What it hears
+
+Windows 11 can hand one program's own sound to another. LyricWall asks for Spotify's, and only while the wallpaper is visible and music plays.
+
+- It never uses your microphone and cannot hear other apps.
+- The sound is looked at while it passes by. It is never saved and never sent anywhere.
+- What is remembered about a song is a small text file with its words and their times.
+
+Untick "Follow Spotify's sound" and it does not listen at all.
 
 ## When it pauses
 
 - **An app is maximised or full screen:** this pauses the lyrics on the monitor it is on. Other monitors keep going. Minimise, shrink or close the app and the lyrics fade back in at the right spot in the song. Ordinary windows never pause it.
 - **The music stops:** after about 8 seconds.
 
-While paused you see your normal wallpaper, which LyricWall never changes. Once every monitor is paused it stops drawing, releases the graphics card and hands its memory back to Windows. It also stops looking up lyrics.
+While paused you see your normal wallpaper, which LyricWall never changes. Once every monitor is paused it stops drawing and listening, releases the graphics card and hands its memory back to Windows. It also stops looking up lyrics.
 
 The menu and the log both say which app is keeping it paused. While it runs, every other program gets the graphics card first.
 
+## Updates
+
+Once a day LyricWall looks at the `update` folder of [its page on GitHub](https://github.com/Vinixety/LyricWall). If there is a newer version it downloads it, checks that it arrived undamaged, and changes over while the wallpaper is hidden or the music is off. Your settings stay. If the new version does not start, the old one comes back. "Check for updates" in the menu does it at once, and "Update by itself" turns it off.
+
 ## What it touches
 
-- **Internet:** only `lrclib.net`, a free lyrics database. It sends the song title and artist, up to six searches for a song that is hard to find, and nothing else. See `src/net.rs`; that is all the network code.
-- **Files:** `%LOCALAPPDATA%\LyricWall` holds `settings.txt`, `log.txt` and lyrics you added or timed yourself. While "Start with Windows" is ticked it also holds a copy of `LyricWall.exe`, which is the one Windows starts, so you can delete the download. The log lists the songs played and the apps that paused the wallpaper since the last start. It never leaves your PC.
+- **Internet:** all of the network code is in `src/net.rs`. It only downloads:
+  - from `lrclib.net`: up to six searches per song with the title and artist;
+  - from `unison.betterlyrics.org`: at most one question per song with the title, artist and length;
+  - from `raw.githubusercontent.com`: once a day, for updates. This sends nothing about you or your music.
+- **Files:** `%LOCALAPPDATA%\LyricWall` holds `settings.txt`, `log.txt`, lyrics you added or timed yourself (`lyrics`), the learned times (`times`, one small file per song), and a copy of `LyricWall.exe`, which is the one that updates itself and starts with Windows, so you can delete the download. The log lists the songs played and the apps that paused the wallpaper since the last start. None of it leaves your PC.
 - **Registry:** one `Run` entry, only while "Start with Windows" is ticked.
-- No admin rights, no account, no updater, no tracking.
+- No admin rights, no account, no tracking.
 
 To remove it: untick "Start with Windows", quit, then delete the exe and that folder.
 
@@ -62,11 +100,8 @@ Install Rust from <https://rustup.rs> (accept the Visual Studio build tools it o
 
 The result is `target\release\LyricWall.exe`. `cargo test` runs the tests.
 
-Bundled fonts, all under the SIL Open Font License (texts in `assets`):
+## Thanks
 
-- LyricWall Sans, a modified Archivo Black
-- LyricWall Serif, a modified Abril Fatface
-- Pinyon Script, Latin letters only
-- Noto Emoji, only the little pictures the app uses
-
-The first two were re-saved without changing the letter shapes, see `tools/fix_fonts.py`. Letters these fonts lack, such as Cyrillic, come from the fonts in Windows.
+- **Recognising singing:** `assets/ears.bin` is based on the "Baseline" model of [LyricsAlignment-Multilingual](https://github.com/jhuang448/LyricsAlignment-Multilingual) by Jiawen Huang and Emmanouil Benetos (MIT licence, text in `assets`). It was trained further on 59 and tested on 20 songs of [JamendoLyrics](https://github.com/f90/jamendolyrics). None of that music is part of LyricWall, but several of the songs have non-commercial licences, so please do not use `ears.bin` commercially.
+- **English pronunciation:** learned from the [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict) (licence in `assets`).
+- **Fonts,** all under the SIL Open Font License (texts in `assets`): LyricWall Sans, a modified Archivo Black. LyricWall Serif, a modified Abril Fatface. LyricWall Book, made from Source Serif 4. Pinyon Script, Latin letters only. Noto Emoji, only the little pictures the app uses. How they were changed is in `tools`. Letters these fonts lack, such as Cyrillic, come from the fonts in Windows.

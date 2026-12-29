@@ -55,7 +55,7 @@ fn places(n: usize, v: View, seed: u32) -> Vec<[f32; 2]> {
     out
 }
 
-const EARLY: f64 = 0.10;
+const EARLY: f64 = super::LEAD;
 
 pub fn draw(st: &mut Stage, skies: &[Vec<Word>], seed: u32) {
     let n = skies.partition_point(|s| s[0].start - EARLY <= st.t);

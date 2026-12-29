@@ -19,7 +19,7 @@ mod app {
     use lyricwall::state::{now, Lyrics, Prefs, Screen, Shared};
     use lyricwall::styles::{seed, Show};
     use lyricwall::install::{Outcome, Place};
-    use lyricwall::{listen, log, lyrics, media, painter, tapwin, update};
+    use lyricwall::{learn, listen, log, lyrics, media, painter, tapwin, update};
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::io::Write;
@@ -53,6 +53,9 @@ mod app {
     const M_LATER: usize = 21;
     const M_ZERO: usize = 22;
     const M_TAP: usize = 23;
+    const M_AGAIN: usize = 25;
+    /// Links to who made the lyrics.
+    const M_THANKS: usize = 26;
     const M_GUESS: usize = 24;
     const M_AUTOSTART: usize = 30;
     const M_LOG: usize = 31;
@@ -436,7 +439,7 @@ mod app {
     }
 
     fn menu(main: HWND) {
-        let Some((prefs, song, status, tappable, key)) = with(|a| {
+        let Some((prefs, song, status, tappable, learned, credit, key)) = with(|a| {
             let s = a.shared.lock();
             let song = if !s.present {
                 "Waiting for Spotify".to_string()
@@ -449,16 +452,17 @@ mod app {
                 _ if paused.is_some() => paused.as_ref().unwrap(),
                 Lyrics::Idle | Lyrics::Searching => "Looking for lyrics\u{2026}",
                 Lyrics::WordSync => "Lyrics timed word by word",
+                Lyrics::Learned => "Words timed by listening to the song",
                 Lyrics::LineSync => "Lyrics timed line by line",
                 Lyrics::OtherVersion => "Lyrics from another version, timing may be off",
                 Lyrics::Guessed => "Lyrics without times, so the timing is a guess",
-                Lyrics::Untimed => "LRCLIB has the words but no times",
-                Lyrics::Missing => "LRCLIB has no lyrics for this song",
-                Lyrics::Offline => "Could not reach LRCLIB",
+                Lyrics::Untimed => "Only the words were found, without times",
+                Lyrics::Missing => "Nobody has added lyrics for this song yet",
+                Lyrics::Offline => "Could not reach the lyrics database",
             }
             .to_string();
             let tappable = s.present && !s.lines.is_empty() && (cfg!(feature = "dev") || !DEMO.load(Relaxed));
-            (s.prefs, song, status, tappable, a.key)
+            (s.prefs, song, status, tappable, s.present && s.lyrics == Lyrics::Learned, s.song.credit.clone().filter(|_| s.present), a.key)
         }) else {
             return;
         };
@@ -475,6 +479,12 @@ mod app {
             let short: String = song.chars().take(60).collect::<String>().replace('&', "&&");
             add(1, &short, MF_GRAYED);
             add(2, &status.replace('&', "&&"), MF_GRAYED);
+            if let Some(c) = &credit {
+                add(M_THANKS, "Lyrics from Unison\u{2026}", MF_UNCHECKED);
+                if !c.name.is_empty() {
+                    add(M_THANKS + 1, &format!("submitted by {}\u{2026}", c.name.replace('&', "&&")), MF_UNCHECKED);
+                }
+            }
             line();
             add(M_STUDY, if key { "Study mode\tCtrl+Alt+S" } else { "Study mode" }, tick(prefs.study));
             put(looks, M_ALL, "Everything (changes every few lines)", tick(prefs.show == Show::All));
@@ -491,6 +501,7 @@ mod app {
                 add(M_ZERO, &format!("Reset timing (now {:.1} s {dir})", prefs.offset.abs()), MF_UNCHECKED);
             }
             add(M_TAP, "Time this song by tapping\u{2026}", if tappable { MF_UNCHECKED } else { MF_GRAYED });
+            add(M_AGAIN, "Learn this song's timing again", if learned { MF_UNCHECKED } else { MF_GRAYED });
             add(M_GUESS, "Show lyrics that have no timing", tick(prefs.guess));
             let add = |id: usize, text: &str, f: MENU_ITEM_FLAGS| put(m, id, text, f);
             add(timing.0 as usize, "Timing", MF_POPUP);
@@ -544,6 +555,25 @@ mod app {
                         Box::new(move |to| media::seek(&s, to))
                     };
                     tapwin::open(&shared, folder().join("lyrics"), seek);
+                }
+            }
+            M_AGAIN => {
+                with(|a| {
+                    let (title, artist) = {
+                        let s = a.shared.lock();
+                        (s.title.clone(), s.artist.clone())
+                    };
+                    learn::forget(&folder().join("times"), &title, &artist);
+                    a.shared.edit(|s| s.reload += 1);
+                });
+            }
+            M_THANKS | 27 => {
+                let to = with(|a| a.shared.lock().song.credit.clone()).flatten().map(|c| if id == M_THANKS { c.song } else { c.person });
+                // Never open anything but Unison's own pages.
+                if let Some(to) = to.filter(|t| t.starts_with("https://unison.betterlyrics.org")) {
+                    unsafe {
+                        ShellExecuteW(None, w!("open"), &HSTRING::from(to), None, None, SW_SHOWNORMAL);
+                    }
                 }
             }
             M_GUESS => edit(&|p| p.guess = !p.guess),
@@ -658,6 +688,10 @@ mod app {
         let song = lyrics::parse_lrc(include_str!("../tests/data/demo.lrc"), LENGTH).unwrap();
         let full = lyrics::with_title(Some(&song), "LyricWall", "Demo", LENGTH);
         let s = shared.clone();
+        #[cfg(feature = "dev")]
+        if let Ok(length) = std::env::var("LYRICWALL_TEST_SONG") {
+            return test_song(s, length.parse().unwrap());
+        }
         std::thread::spawn(move || loop {
             s.edit(|s| {
                 s.track += 1;
@@ -680,6 +714,36 @@ mod app {
                 }
             }
             std::thread::sleep(std::time::Duration::from_secs(LENGTH as u64 - 1));
+        });
+    }
+
+    /// Plays a song of the given length twice; the lyrics come from the test server and the
+    /// sound from a stand-in for Windows' sound service, which reads the starting time.
+    #[cfg(feature = "dev")]
+    fn test_song(s: Arc<Shared>, length: f64) {
+        use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+        std::thread::spawn(move || {
+            for round in 0..3 {
+                let (mut c, mut f) = (0i64, 0i64);
+                unsafe {
+                    let _ = QueryPerformanceCounter(&mut c);
+                    let _ = QueryPerformanceFrequency(&mut f);
+                }
+                let _ = std::fs::write(folder().join("test-start.txt"), format!("{:.6}", c as f64 / f as f64));
+                s.edit(|s| {
+                    let r = Report { position: 0.0, reported_at: Some(now()), stamp: round, playing: true, duration: length };
+                    if round == 0 {
+                        (s.track, s.title, s.artist, s.present, s.duration) = (1, "LyricWall".into(), "Demo".into(), true, length);
+                        s.lyrics = Lyrics::Searching;
+                        s.seed = seed("LyricWall", "Demo");
+                        s.set_song(lyrics::with_title(None, "LyricWall", "Demo", length));
+                        s.clock.new_track(r, now());
+                    } else {
+                        s.clock.update(r, now());
+                    }
+                });
+                std::thread::sleep(std::time::Duration::from_secs_f64(length));
+            }
         });
     }
 
@@ -760,15 +824,16 @@ mod app {
             let post = move |msg: u32, w: u64| {
                 let _ = PostMessageW(Some(HWND(addr as *mut _)), msg, WPARAM(w as usize), LPARAM(0));
             };
-            let s = shared.clone();
+            let live = std::sync::Arc::new(learn::Live::default());
+            let (s, l) = (shared.clone(), live.clone());
             std::thread::spawn(move || {
-                painter::run(s, |id| post(WM_ADOPTED, id));
+                painter::run(s, l, |id| post(WM_ADOPTED, id));
                 post(WM_STOPPED, 0);
             });
             if is_demo {
                 demo(&shared);
                 #[cfg(feature = "dev")]
-                listen::start(shared.clone(), Box::new(|_, _| {}));
+                listen::start(shared.clone(), listen::learner(shared.clone(), live, folder().join("times")));
                 #[cfg(feature = "dev")]
                 if std::env::var("LYRICWALL_TEST_PORT").is_ok() {
                     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -776,7 +841,7 @@ mod app {
                 }
             } else {
                 media::start(shared.clone());
-                listen::start(shared.clone(), Box::new(|_, _| {}));
+                listen::start(shared.clone(), listen::learner(shared.clone(), live, folder().join("times")));
             }
             if updated {
                 if given("--tell") {

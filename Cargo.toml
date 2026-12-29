@@ -61,3 +61,23 @@ required-features = ["dev"]
 name = "devcycle"
 path = "src/bin/devcycle.rs"
 required-features = ["dev"]
+
+[[bin]]
+name = "devsounds"
+path = "src/bin/devsounds.rs"
+required-features = ["dev"]
+
+[[bin]]
+name = "devears"
+path = "src/bin/devears.rs"
+required-features = ["dev"]
+
+[[bin]]
+name = "devfollow"
+path = "src/bin/devfollow.rs"
+required-features = ["dev"]
+
+[[bin]]
+name = "devlearn"
+path = "src/bin/devlearn.rs"
+required-features = ["dev"]

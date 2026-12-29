@@ -3,6 +3,7 @@
 
 use crate::lyrics::Word;
 use crate::scene::*;
+use crate::styles::LEAD;
 
 /// Each word is this much bigger than the one before, so older ones shrink away.
 const GROWTH: f64 = 1.17;
@@ -30,7 +31,7 @@ struct Camera {
 
 pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
     let (v, t, pal) = (st.v, st.t, st.pal);
-    let now = words.partition_point(|w| w.start - 0.06 <= t);
+    let now = words.partition_point(|w| w.start - LEAD <= t);
     if now == 0 {
         return;
     }
@@ -68,7 +69,7 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
     let last = bricks.len() - 1;
     let to = see(&bricks[last]);
     let from = if last > 0 { see(&bricks[last - 1]) } else { Camera { zoom: to.zoom * 0.6, ..to } };
-    let start = words[cur].start - 0.06;
+    let start = words[cur].start - LEAD;
     let gap = words.get(cur + 1).map_or(1.0, |n| n.start - words[cur].start);
     let swing = (gap * 0.7).clamp(0.10, 0.34);
     let camera = move |t: f64| {
@@ -89,10 +90,9 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
             continue;
         }
         let Some(s) = st.sp.sprite(text, Face::Serif, b.em as u32, false) else { continue };
-        let Some(g) = s.glyphs.first().copied() else { continue };
         let fresh = n == last;
         let (sy, sside, unit, em, adv, mid) = (b.y, b.side, b.unit, b.em, s.advance, s.mid);
-        let at = move |t: f64, x: f32, y: f32| -> [f32; 3] {
+        let at = move |t: f64, x: f32, y: f32, g: Glyph| -> [f32; 3] {
             let c = camera(t);
             let k = (unit * c.zoom) as f32;
             // Along the wall, away from the corner; a small gap keeps the edge clean.
@@ -111,7 +111,9 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
         let old = ((last - n) as f32 * 0.09).min(0.45);
         let flash = if fresh { (-(t - start) as f32 * 5.0).exp() * 0.7 } else { 0.0 };
         let col = mix4(mix4(pal.lead, pal.flow[2], old), [1.0; 4], flash);
-        let q = quad(&v, &s, &g, t, 0.0, alpha * (1.0 - gone(t)), (col, col), &at);
-        st.out.extend(q);
+        for c in st.slices(&s, &words[first + n], Face::Serif, true) {
+            let q = quad(&v, &s, &c.g, t, 0.0, alpha * (1.0 - gone(t)) * c.strength(t, 0.12), (col, col), &|t, x, y| at(t, x, y, c.g));
+            st.out.extend(q);
+        }
     }
 }

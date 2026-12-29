@@ -4,6 +4,7 @@
 use crate::gfx::{Frame, Renderer, Surface};
 use crate::pause::{blocks, Gate};
 use crate::gfx::Moment;
+use crate::learn::{Live, Pace};
 use crate::sound::Sound;
 use crate::state::{now, Screen, Shared};
 use crate::styles::{Plan, Show};
@@ -99,7 +100,7 @@ struct Desk {
 /// 33 1/3 turns a minute.
 const TURN: f64 = 3.49;
 
-pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
+pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
     // Needed for opening study mode's pictures.
     unsafe {
         let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);
@@ -115,6 +116,7 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
     let mut reason: Option<String> = None;
     let mut ears = Ears::default();
     let mut desk = Desk::default();
+    let mut pace = Pace::default();
     // Study mode as it is shown, how far the change has come, and whether it works here.
     let (mut study_on, mut dip, mut no_desk) = (shared.lock().prefs.study, 1.0f64, false);
 
@@ -146,7 +148,6 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
         let (cur_art, prefs, seed) = (s.art_id, s.prefs, s.seed);
         let (palette, song, song_id) = (s.palette, s.song.clone(), s.song_id);
         let at = s.clock.position(begin);
-        let pos = at + prefs.offset;
         let through = if s.duration > 1.0 { (at / s.duration).clamp(0.0, 1.0) } else { 0.0 };
         let playing = s.clock.playing();
         let cover = s.cover.clone().filter(|_| prefs.study);
@@ -250,6 +251,13 @@ pub fn run(shared: Arc<Shared>, adopted: impl Fn(u64)) {
             }
         }
         let sound = ears.step(begin, dt, playing, prefs.hear);
+        // The lyrics wait for the singer.
+        let pos = pace.step(&live, song_id, at, prefs.offset, dt);
+        #[cfg(feature = "dev")]
+        if let Ok(p) = std::env::var("LYRICWALL_TEST_TRACE") {
+            use std::io::Write;
+            let _ = std::fs::OpenOptions::new().append(true).create(true).open(p).and_then(|mut f| writeln!(f, "{song_id} {at:.3} {pos:.3}"));
+        }
         let mut ok = Ok(());
         let mut first = true;
         for (i, p) in panes.iter_mut().enumerate() {

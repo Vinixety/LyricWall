@@ -73,7 +73,7 @@ pub fn pick<S: AsRef<str>>(replies: &[S], title: &str, artist: &str, duration: f
             let mut found = None;
             if off <= 15.0 {
                 if let Some(s) = text("lyricsfile").and_then(|y| parse_lyricsfile(y, duration)).filter(|s| s.word_synced) {
-                    score -= 2.0;
+                    score -= 3.0;
                     found = Some(s);
                 }
                 found = found.or_else(|| text("syncedLyrics").and_then(|s| parse_lrc(s, duration)));
@@ -99,7 +99,7 @@ fn without_stamps(s: &str) -> String {
 }
 
 /// Is this hit really the song that is playing?
-fn same_song(name: &str, by: &str, title: &str, artist: &str) -> bool {
+pub(crate) fn same_song(name: &str, by: &str, title: &str, artist: &str) -> bool {
     let (want, have) = (plain(&simple_title(title)), plain(&simple_title(name)));
     let (me, them) = (plain(&first_artist(artist)), plain(by));
     if want.is_empty() || have.is_empty() || me.is_empty() || them.is_empty() {

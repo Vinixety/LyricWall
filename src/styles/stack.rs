@@ -4,6 +4,7 @@
 use super::filler;
 use crate::lyrics::{Line, Word};
 use crate::scene::*;
+use crate::styles::LEAD;
 
 /// One screen full of words.
 #[derive(Clone, Debug)]
@@ -18,7 +19,7 @@ pub struct Screen {
 /// Fills screens with up to `most` rows of about `wide` letters.
 pub fn screens(lines: &[Line], wide: usize, most: usize, seed: u32) -> Vec<Screen> {
     let mut out: Vec<Screen> = Vec::new();
-    let new = |rows: Vec<Vec<Word>>, giant: bool| Screen { start: rows[0][0].start - 0.07, end: f64::MAX, rows, giant };
+    let new = |rows: Vec<Vec<Word>>, giant: bool| Screen { start: rows[0][0].start - LEAD, end: f64::MAX, rows, giant };
     for (n, l) in lines.iter().enumerate() {
         let mut left = l.words.as_slice();
         while !left.is_empty() {
@@ -86,23 +87,23 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
     let end = sc.end;
     let gone = smooth(0.0, 0.18, age(t, end));
     // Rows move up as new ones begin.
-    let begin: Vec<f64> = sc.rows.iter().map(|r| r[0].start - 0.07).collect();
+    let begin: Vec<f64> = sc.rows.iter().map(|r| r[0].start - LEAD).collect();
     let height = |t: f64| 1.0 + begin[1..].iter().map(|b| ease(t, *b, 0.24)).sum::<f32>();
     for (r, row) in sc.rows.iter().enumerate() {
         if t < begin[r] {
             break;
         }
         let wide: Vec<f32> = row.iter().map(|w| st.sp.measure(&w.text, Face::Sans) * em).collect();
-        let open = |t: f64, i: usize| ease(t, row[i].start - 0.07, 0.20);
+        let open = |t: f64, i: usize| ease(t, row[i].start - LEAD, 0.20);
         let total = |t: f64| (0..row.len()).map(|i| (wide[i] + if i > 0 { em * space } else { 0.0 }) * open(t, i)).sum::<f32>();
         let next = begin.get(r + 1).copied().unwrap_or(f64::MAX);
         for (i, w) in row.iter().enumerate() {
-            let from = w.start - 0.07;
+            let from = w.start - LEAD;
             if t < from {
                 break;
             }
             let Some(s) = st.sp.sprite(&w.text, Face::Sans, em as u32, false) else { continue };
-            let later = row.get(i + 1).map_or(next, |n| n.start - 0.07);
+            let later = row.get(i + 1).map_or(next, |n| n.start - LEAD);
             let col = mix4(mix4(hot, pale, smooth(0.0, 0.16, age(t, later))), cool, smooth(0.0, 0.25, age(t, next)));
             let fall = 0.5 * (rnd(seed, (r * 16 + i) as u32 + 40) - 0.5);
             let at = |t: f64| -> Pose {

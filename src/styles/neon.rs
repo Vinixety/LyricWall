@@ -7,6 +7,7 @@ use super::stack::Screen;
 use crate::lyrics::Word;
 use crate::pictures;
 use crate::scene::*;
+use crate::styles::LEAD;
 
 /// The picture that stands in front of a word.
 fn icon(w: &str) -> Option<char> {
@@ -75,7 +76,7 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
     }
     let pitch = em * 1.32;
     let end = sc.end;
-    let begin: Vec<f64> = rows.iter().map(|r| r[0].start - 0.08).collect();
+    let begin: Vec<f64> = rows.iter().map(|r| r[0].start - LEAD).collect();
     let height = |t: f64| 1.0 + begin[1..].iter().map(|b| ease(t, *b, 0.3)).sum::<f32>();
     let key = key(sc, seed);
     for (r, row) in rows.iter().enumerate() {
@@ -84,12 +85,12 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
         }
         // Width of every word including its picture, and how far it has opened.
         let wide: Vec<(f32, f32)> = row.iter().zip(&pics[r]).map(|(w, p)| (if p.is_some() { em * (PIC + 0.08) } else { 0.0 }, st.sp.measure(&w.text, Face::Sans) * em)).collect();
-        let open = |t: f64, i: usize| ease(t, row[i].start - 0.08, 0.26);
+        let open = |t: f64, i: usize| ease(t, row[i].start - LEAD, 0.26);
         let total = |t: f64| (0..row.len()).map(|i| (wide[i].0 + wide[i].1 + if i > 0 { em * SPACE } else { 0.0 }) * open(t, i)).sum::<f32>();
         let left = |t: f64, i: usize| (0..i).map(|j| (wide[j].0 + wide[j].1 + em * SPACE) * open(t, j)).sum::<f32>() - total(t) * 0.5;
         let y = |t: f64| (r as f32 - (height(t) - 1.0) * 0.5) * pitch;
         for (i, w) in row.iter().enumerate() {
-            let from = w.start - 0.08;
+            let from = w.start - LEAD;
             if t < from {
                 break;
             }

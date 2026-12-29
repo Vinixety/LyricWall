@@ -3,14 +3,13 @@
 
 use crate::lyrics::Word;
 use crate::scene::*;
-
-const EARLY: f64 = 0.06;
+use crate::styles::LEAD;
 
 pub fn draw(st: &mut Stage, words: &[Word], _seed: u32) {
     let (v, t, pal) = (st.v, st.t, st.pal);
-    let n = words.partition_point(|w| w.start - EARLY <= t);
+    let n = words.partition_point(|w| w.start - LEAD <= t);
     let Some(i) = n.checked_sub(1) else { return };
-    let from = words[i].start - EARLY;
+    let from = words[i].start - LEAD;
     let unit = v.h.min(v.w * 0.74);
 
     // The whole paragraph, a row at a time.
@@ -71,6 +70,7 @@ pub fn draw(st: &mut Stage, words: &[Word], _seed: u32) {
     st.block(Fill::Solid, bw, em * 1.10, ink(pal.pen), &move |t| pose(0.0, 0.0).scale(kick(t)));
     if let Some(s) = st.sp.sprite(&words[i].text, Face::Sans, em as u32, false) {
         let col = mix4(pal.ink, pal.ink2, if pal.night() { 0.0 } else { 0.25 });
-        st.letter(&s, 0, ink(col).alpha(smooth(0.0, 0.05, age(t, from))), &move |t| pose(0.0, 0.0).scale(kick(t)));
+        let cut = st.slices(&s, &words[i], Face::Sans, false);
+        st.sung(&s, &cut, 0.22, ink(col).alpha(smooth(0.0, 0.05, age(t, from))), &move |t| pose(0.0, 0.0).scale(kick(t)));
     }
 }

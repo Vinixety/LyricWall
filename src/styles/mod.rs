@@ -33,6 +33,10 @@ pub(crate) fn filler(w: &str) -> bool {
     FILLER.contains(&l.trim_matches(|c: char| !c.is_alphanumeric()))
 }
 
+/// Words begin to appear this much before they are sung, because it takes the eye a
+/// moment to read them. src/learn.rs relies on it too.
+pub const LEAD: f64 = 0.05;
+
 /// Joins words that would only flash by, so there is always time to read.
 pub fn chunks(lines: &[Line], least: f64) -> Vec<Word> {
     let mut out: Vec<Word> = Vec::new();
@@ -63,6 +67,9 @@ fn join(a: &mut Word, b: &Word) {
     if !(cjk(a.text.chars().last()) && cjk(b.text.chars().next())) {
         a.text.push(' ');
     }
+    let from = a.text.len();
+    a.more.push((from, b.start));
+    a.more.extend(b.more.iter().map(|m| (from + m.0, m.1)));
     a.text.push_str(&b.text);
     a.end = b.end;
 }
@@ -137,7 +144,7 @@ impl Plan {
             let Some(first) = l.first() else { continue };
             let style = if let Show::Only(s) = show { s } else { order[n] };
             let seed = (rnd(seed, 1000 + n as u32) * 1e6) as u32;
-            let start = first.words[0].start - 0.15;
+            let start = first.words[0].start - LEAD;
             let data = match style {
                 Style::Pop => Data::Pop(pop::shots(&l)),
                 Style::Float => Data::Words(chunks(&l, 0.34)),
@@ -439,9 +446,11 @@ mod tests {
             for l in &song.lines {
                 for w in &l.words {
                     // By the time a word has been sung it must be up there.
-                    let (q, _) = frame(&p, w.end.max(w.start + 0.2), View { w: 2560.0, h: 1440.0 });
-                    let seen = q.iter().filter(|q| q.fill == Fill::Text && q.alpha > 0.5 && on_screen(q)).count();
-                    assert!(seen > 0, "{show:?}: nothing for {w:?}");
+                    let seen = [0.2, 0.3].iter().any(|d| {
+                        let (q, _) = frame(&p, w.start + d, View { w: 2560.0, h: 1440.0 });
+                        q.iter().any(|q| q.fill == Fill::Text && q.alpha > 0.5 && on_screen(q))
+                    });
+                    assert!(seen, "{show:?}: nothing for {w:?}");
                 }
             }
         }

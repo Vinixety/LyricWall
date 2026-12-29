@@ -35,6 +35,8 @@ pub enum Lyrics {
     Idle,
     Searching,
     WordSync,
+    /// Word by word, worked out by listening to the song earlier.
+    Learned,
     LineSync,
     /// Timed for a version of another length.
     OtherVersion,

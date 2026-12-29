@@ -425,7 +425,7 @@ fn wrap<'a>(st: &mut Stage, p: &'a Page, max: f32) -> Vec<Row<'a>> {
     let mut rows: Vec<Row> = Vec::new();
     for (i, l) in p.lines.iter().enumerate() {
         // The artist stands smaller below the title.
-        let size = if p.title && i > 0 { 0.62 } else { 1.0 };
+        let size = if p.title { [1.0, 0.62, 0.36][i.min(2)] } else { 1.0 };
         let mut row: Row = (size, vec![], 0.0);
         for w in l {
             let wide = st.sp.measure(&w.0, Face::Book);

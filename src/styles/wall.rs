@@ -3,6 +3,7 @@
 
 use crate::lyrics::Word;
 use crate::scene::*;
+use crate::styles::LEAD;
 
 const ROWS: i32 = 3;
 
@@ -12,7 +13,7 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
     let pitch = v.h * 0.205;
     for r in -ROWS..=ROWS {
         // The change ripples outwards from the middle row.
-        let late = r.unsigned_abs() as f64 * 0.045 - 0.05;
+        let late = r.unsigned_abs() as f64 * 0.045 - LEAD;
         let i = words.partition_point(|w| w.start + late <= t);
         for k in i.saturating_sub(2)..i {
             let w = &words[k];
@@ -27,6 +28,7 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
             let em = st.fit(&text, Face::Sans, v.w * 0.8, pitch / 0.80);
             let Some(s) = st.sp.sprite(&text, Face::Sans, em as u32, false) else { continue };
             let centre = r == 0;
+            let cut = st.slices(&s, w, Face::Sans, true);
             let step = s.advance + em * 0.42;
             let n = ((v.w * 1.35 / step).ceil() as i32 + 2).min(26);
             let speed = v.w * (0.045 + 0.02 * rnd(seed ^ 3, (r + 9) as u32)) * if (r & 1) == 0 { 1.0 } else { -1.0 };
@@ -58,7 +60,7 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
                 }
                 let open = ease(t, born, TURN) * (1.0 - ease(t, dies, TURN));
                 let look = Look { alpha: if centre && !still { 0.5 } else { alpha } * smooth(0.05, 0.6, open), soft: 0.0, col: (a, b) };
-                st.letter(&s, 0, look, &at);
+                st.sung(&s, &cut, 0.25, look, &at);
             }
         }
     }

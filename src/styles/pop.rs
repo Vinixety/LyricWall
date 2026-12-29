@@ -5,6 +5,7 @@ use super::filler;
 use crate::lyrics::{is_cjk, Line, Word};
 use crate::pictures;
 use crate::scene::*;
+use crate::styles::LEAD;
 use std::rc::Rc;
 
 /// A small lead-in ("SHE DON'T") and the word that gets the spotlight.
@@ -30,7 +31,7 @@ pub fn shots(lines: &[Line]) -> Vec<Shot> {
             let strands = i + 2 == n && filler(&line.words[i + 1].text);
             if i + 1 == n || cur.len() >= 5 || (strong && long_enough && !strands) {
                 let big = cur.pop().unwrap();
-                out.push(Shot { start: cur.first().unwrap_or(&big).start, lead: std::mem::take(&mut cur), end: 0.0, big });
+                out.push(Shot { start: cur.first().unwrap_or(&big).start - LEAD, lead: std::mem::take(&mut cur), end: 0.0, big });
             }
         }
     }
@@ -126,7 +127,7 @@ fn shot(st: &mut Stage, s: &Shot, k: u32, plan: u32) {
         let blur = (em * 0.022).max(1.0).log2();
         for shadow in [true, false] {
             for (i, g) in sprite.glyphs.iter().enumerate() {
-                let born = at.get(i).copied().unwrap_or(s.start) - 0.05;
+                let born = at.get(i).copied().unwrap_or(s.start + LEAD) - LEAD;
                 let age = (t - born) as f32;
                 if age <= 0.0 {
                     continue;

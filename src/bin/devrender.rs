@@ -15,7 +15,11 @@ fn main() {
     let n = |i: usize| a[i].parse::<f64>().unwrap();
     let show = Style::ALL.into_iter().find(|s| s.key() == a[1]).map_or(Show::All, Show::Only);
     let (w, h) = (n(2) as u32, n(3) as u32);
-    let song = lyrics::parse_lrc(&std::fs::read_to_string(&a[4]).unwrap(), 76.0).unwrap();
+    let mut song = lyrics::parse_lrc(&std::fs::read_to_string(&a[4]).unwrap(), 76.0).unwrap();
+    // LRC files with this mark are drawn as if they came from Unison.
+    if a[4].contains("credit") {
+        song.credit = Some(lyricwall::unison::Credit { name: "Somebody".into(), song: String::new(), person: String::new() });
+    }
     let song = lyrics::with_title(Some(&song), "Paper Lanterns", "The Test Pattern", 76.0);
     // An optional tenth argument gives another order of styles.
     let seed = a.get(10).map_or(seed("Paper Lanterns", "The Test Pattern"), |v| v.parse().unwrap());

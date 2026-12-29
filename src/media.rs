@@ -5,7 +5,7 @@ use crate::art::{self, Image};
 use crate::clock::Report;
 use crate::find::{self, Fit};
 use crate::state::{now, Lyrics, Shared};
-use crate::{log, lyrics, net, styles};
+use crate::{learn, log, lyrics, net, styles, unison};
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -320,25 +320,27 @@ fn lyrics_thread(shared: Arc<Shared>, rx: Receiver<Ask>) {
         own: Option<String>,
         left: VecDeque<find::Query>,
         replies: Vec<String>,
+        /// What Unison answered, once it was asked.
+        extra: Option<String>,
         tries: u32,
         /// The song length and settings the current choice was made for.
         used: Option<(f64, bool)>,
         reload: u64,
     }
-    type Found = (VecDeque<find::Query>, Vec<String>);
+    type Found = (VecDeque<find::Query>, Vec<String>, Option<String>);
     let mut job: Option<Job> = None;
     let mut cache: VecDeque<((String, String), Found)> = VecDeque::new();
     loop {
         match rx.recv_timeout(Duration::from_millis(if job.is_some() { 400 } else { 60_000 })) {
             Ok(Ask::Song { id, title, artist }) => {
                 let key = (title.clone(), artist.clone());
-                let (left, replies) = cache
+                let (left, replies, extra) = cache
                     .iter()
                     .find(|c| c.0 == key)
                     .map(|c| c.1.clone())
-                    .unwrap_or_else(|| (find::queries(&title, &artist).into(), vec![]));
+                    .unwrap_or_else(|| (find::queries(&title, &artist).into(), vec![], None));
                 let own = own_file(&title, &artist);
-                job = Some(Job { id, title, artist, since: Instant::now(), own, left, replies, tries: 0, used: None, reload: shared.lock().reload });
+                job = Some(Job { id, title, artist, since: Instant::now(), own, left, replies, extra, tries: 0, used: None, reload: shared.lock().reload });
                 // Skipping through songs quickly should not send a request for each.
                 std::thread::sleep(Duration::from_millis(350));
                 continue;
@@ -361,6 +363,7 @@ fn lyrics_thread(shared: Arc<Shared>, rx: Receiver<Ask>) {
             continue;
         }
         let pick = |r: &[String]| find::pick(r, &j.title, &j.artist, duration);
+        let words = |s: &lyrics::Song| s.lines.iter().map(|l| l.text()).collect::<Vec<_>>();
         let mut own_words = false;
         let mut found = match &j.own {
             Some(t) => {
@@ -370,6 +373,14 @@ fn lyrics_thread(shared: Arc<Shared>, rx: Receiver<Ask>) {
             }
             None => pick(&j.replies),
         };
+        // Learned earlier by listening. The user's own file still decides about the words.
+        let known = folder("times").and_then(|d| learn::remembered(&d, &j.title, &j.artist, duration));
+        let known = known.filter(|k| j.own.is_none() || found.as_ref().is_some_and(|f| words(&f.0) == words(k)));
+        let learned = known.is_some();
+        if let Some(k) = known {
+            found = Some((k, Fit::Good));
+            own_words = false;
+        }
         // Keep searching in other ways until something fits this recording.
         if !matches!(found, Some((_, Fit::Good))) && !j.left.is_empty() {
             // Nobody can see the lyrics behind a maximised app, so do not fetch any.
@@ -409,9 +420,18 @@ fn lyrics_thread(shared: Arc<Shared>, rx: Receiver<Ask>) {
             } else {
                 let key = (j.title.clone(), j.artist.clone());
                 cache.retain(|c| c.0 != key);
-                cache.push_front((key, (j.left.clone(), j.replies.clone())));
+                cache.push_front((key, (j.left.clone(), j.replies.clone(), j.extra.clone())));
                 cache.truncate(30);
             }
+        }
+        // Unison's are better if they are timed word by word, or if there is nothing else.
+        let exact = matches!(&found, Some((s, Fit::Good)) if s.word_synced);
+        let better = |answer: &str, found: &Option<(lyrics::Song, Fit)>| {
+            unison::parse(answer, &j.title, &j.artist, duration).filter(|s| s.word_synced || !matches!(found, Some((_, Fit::Good))))
+        };
+        let more = j.own.is_none() && !learned && !exact;
+        if let Some(s) = j.extra.as_ref().filter(|_| more).and_then(|e| better(e, &found)) {
+            found = Some((s, Fit::Good));
         }
         j.used = Some((duration, guess));
         let lines: Arc<Vec<String>> = Arc::new(found.iter().flat_map(|f| &f.0.lines).map(|l| l.text()).collect());
@@ -422,6 +442,7 @@ fn lyrics_thread(shared: Arc<Shared>, rx: Receiver<Ask>) {
             Some(_) if own_words => Lyrics::Guessed,
             Some((_, Fit::Guessed)) => Lyrics::Guessed,
             Some((_, Fit::Near)) => Lyrics::OtherVersion,
+            Some(_) if learned => Lyrics::Learned,
             Some((s, _)) if s.word_synced => Lyrics::WordSync,
             Some(_) => Lyrics::LineSync,
             None if j.tries > 3 => Lyrics::Offline,
@@ -440,13 +461,30 @@ fn lyrics_thread(shared: Arc<Shared>, rx: Receiver<Ask>) {
         if shown {
             log(&format!("lyrics: {status:?} after {} searches (song length {duration:.0} s)", j.replies.len()));
         }
+        if shown && more && j.extra.is_none() && active && duration > 0.0 {
+            // The song already shows what there is; this may bring something better.
+            let answer = net::unison(&j.title, &j.artist, duration).unwrap_or_else(|e| {
+                log(&format!("lyrics: Unison: {e}"));
+                String::new()
+            });
+            if better(&answer, &found).is_some() {
+                j.used = None;
+            }
+            for c in cache.iter_mut().filter(|c| c.0 .0 == j.title && c.0 .1 == j.artist) {
+                c.1 .2 = Some(answer.clone());
+            }
+            j.extra = Some(answer);
+        }
     }
+}
+
+fn folder(name: &str) -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("LyricWall").join(name))
 }
 
 /// `%LOCALAPPDATA%\LyricWall\lyrics\Artist - Title.lrc` (or .txt) comes before anything else.
 fn own_file(title: &str, artist: &str) -> Option<String> {
-    let dir = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("LyricWall").join("lyrics");
-    let text = find::own_file(&dir, title, artist)?;
+    let text = find::own_file(&folder("lyrics")?, title, artist)?;
     log("lyrics: using the file from your lyrics folder");
     Some(text)
 }

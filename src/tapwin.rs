@@ -111,6 +111,8 @@ impl Win {
                 log(&format!("timing: saved {} lines", self.tap.timed()));
                 self.saved = true;
                 self.problem = None;
+                // These times count now, so the song is learned anew from them.
+                crate::learn::forget(&self.dir.with_file_name("times"), &self.tap.title, &self.tap.artist);
                 self.shared.edit(|s| s.reload += 1);
                 unsafe {
                     SetTimer(Some(self.hwnd), CLOSE, 3500, None);

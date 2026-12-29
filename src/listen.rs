@@ -2,11 +2,14 @@
 //! another ("process loopback"). No microphone, no other apps. The sound is looked at
 //! while it passes by and is never stored or sent.
 
+use crate::learn::{Homework, Live, Pupil, Task};
 use crate::log;
 use crate::sound::{Analyser, Sound};
-use crate::state::{now, Shared};
+use crate::state::{now, Lyrics, Shared};
 use std::mem::ManuallyDrop;
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::{implement, w, Interface, Ref, Result, HRESULT};
@@ -73,6 +76,62 @@ pub fn start(shared: Arc<Shared>, mut also: Listener) {
             std::thread::sleep(Duration::from_secs([0, 2, 5, 30, 120][failures.min(4) as usize]));
         }
     });
+}
+
+/// Learns the times of the words while a song plays for the first time (src/learn.rs) and
+/// remembers them in `dir`. Has its own thread, so the sound never has to wait.
+pub fn learner(shared: Arc<Shared>, live: Arc<Live>, dir: PathBuf) -> Listener {
+    let (tx, rx) = sync_channel::<(Vec<f32>, f64)>(300);
+    std::thread::spawn(move || {
+        let mut pupil = Pupil::new(live);
+        // The song that was learned last.
+        let learned = Arc::new(AtomicU64::new(0));
+        let mut last = 0.0;
+        loop {
+            let got = rx.recv_timeout(Duration::from_secs(1));
+            if matches!(got, Err(RecvTimeoutError::Disconnected)) {
+                return;
+            }
+            let at = got.as_ref().map_or_else(|_| now(), |g| g.1);
+            let (track, song_id, change, pos) = {
+                let s = shared.lock();
+                let change = (!pupil.knows(s.track, s.song_id)).then(|| {
+                    let task = Task { song: s.song.clone(), title: s.title.clone(), artist: s.artist.clone(), duration: s.duration, known: s.lyrics == Lyrics::Learned, near: matches!(s.lyrics, Lyrics::LineSync | Lyrics::WordSync | Lyrics::Learned) };
+                    let wanted = matches!(s.lyrics, Lyrics::LineSync | Lyrics::WordSync | Lyrics::Learned | Lyrics::OtherVersion | Lyrics::Guessed) && !s.song.lines.is_empty();
+                    (wanted.then_some(task), matches!(s.lyrics, Lyrics::Searching | Lyrics::Offline))
+                });
+                (s.track, s.song_id, change, s.clock.position(at))
+            };
+            let work = |h: Homework, track: u64| {
+                let (dir, learned) = (dir.clone(), learned.clone());
+                std::thread::spawn(move || {
+                    if let Some(song) = h.solve() {
+                        match h.save(&dir, &song) {
+                            Ok(()) if track > 0 => learned.store(track, Relaxed),
+                            Ok(()) => {}
+                            Err(e) => log(&format!("learning: could not save: {e}")),
+                        }
+                    }
+                });
+            };
+            if let Some((task, maybe)) = change {
+                pupil.turn(track, song_id, task, maybe).into_iter().for_each(|h| work(h, 0));
+            }
+            if pos < last - 20.0 && learned.load(Relaxed) == track {
+                // The same song once more: now with the right times.
+                learned.store(0, Relaxed);
+                shared.edit(|s| s.reload += 1);
+            }
+            last = pos;
+            if let Ok((sound, _)) = got {
+                pupil.hear(&sound, pos).into_iter().for_each(|h| work(h, track));
+            }
+        }
+    });
+    Box::new(move |s, at| {
+        let mono = s.chunks_exact(2).map(|c| (c[0] as f32 + c[1] as f32) / 65536.0).collect();
+        let _ = tx.try_send((mono, at));
+    })
 }
 
 /// Spotify consists of several processes. The first one is the parent of the others.

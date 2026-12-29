@@ -5,6 +5,7 @@
 //! when present; otherwise they are estimated from syllable counts.
 
 use crate::find::{first_artist, simple_title};
+use crate::unison::Credit;
 use yaml_rust2::{Yaml, YamlLoader};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -12,6 +13,8 @@ pub struct Word {
     pub text: String,
     pub start: f64,
     pub end: f64,
+    /// If several words were joined: where in `text` each further one begins, and when.
+    pub more: Vec<(usize, f64)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,13 +51,18 @@ pub struct Song {
     /// Title and artist as they are shown.
     pub title: Vec<String>,
     pub breaks: Vec<Break>,
+    /// Every line exactly as it is written.
+    pub raw: Vec<String>,
+    /// Who has to be named when these lyrics are shown.
+    pub credit: Option<Credit>,
 }
 
-struct RawLine {
-    start: f64,
-    end: Option<f64>,
-    text: String,
-    words: Vec<(String, f64)>,
+pub(crate) struct RawLine {
+    pub start: f64,
+    pub end: Option<f64>,
+    pub text: String,
+    /// Timed pieces; a space at the end or start of a piece separates words.
+    pub words: Vec<(String, f64)>,
 }
 
 // ---------------------------------------------------------------- formats
@@ -117,7 +125,7 @@ pub fn untimed(src: &str, duration: f64) -> Option<Song> {
     for l in src.lines().map(str::trim) {
         // Headings such as [Chorus] are not sung.
         let heading = l.starts_with('[') && l.ends_with(']');
-        let w: f64 = if heading { 0.0 } else { weights(&tokens(l)).iter().sum() };
+        let w: f64 = if heading { 0.0 } else { weights(&tokens(l), &rests(l)).iter().sum() };
         if w <= 0.0 {
             rest = 14.0;
         } else {
@@ -213,7 +221,7 @@ fn scalar(y: &Yaml) -> Option<String> {
 
 // ---------------------------------------------------------------- timing
 
-fn build(mut raw: Vec<RawLine>, duration: f64) -> Option<Song> {
+pub(crate) fn build(mut raw: Vec<RawLine>, duration: f64) -> Option<Song> {
     raw.retain(|r| r.start.is_finite());
     raw.sort_by(|a, b| a.start.total_cmp(&b.start));
     let limit = |i: usize| raw.get(i + 1).map_or(if duration > raw[i].start { duration } else { raw[i].start + 6.0 }, |n| n.start);
@@ -221,27 +229,29 @@ fn build(mut raw: Vec<RawLine>, duration: f64) -> Option<Song> {
     // next one show how fast this part of the song is really sung.
     let speed: Vec<Option<f64>> = (0..raw.len())
         .map(|i| {
-            let total: f64 = weights(&tokens(&raw[i].text)).iter().sum();
+            let total: f64 = weights(&tokens(&raw[i].text), &rests(&raw[i].text)).iter().sum();
             (i + 1 < raw.len() && total > 1.5).then(|| (limit(i) - raw[i].start) / total)
         })
         .collect();
     let mut lines = Vec::new();
+    let mut written = Vec::new();
     let mut word_synced = false;
     for i in 0..raw.len() {
         let r = &raw[i];
         let gap = (r.end.unwrap_or(limit(i)).min(limit(i)) - r.start).max(0.15);
         let timed = if r.words.is_empty() { vec![] } else { timed_words(r, r.start + gap) };
         let words = if timed.is_empty() {
-            estimate(&tokens(&r.text), r.start, gap, pace(&speed, i))
+            estimate(&tokens(&r.text), &rests(&r.text), r.start, gap, pace(&speed, i))
         } else {
             word_synced = true;
             timed
         };
         if !words.is_empty() {
             lines.push(Line { words });
+            written.push(r.text.clone());
         }
     }
-    (!lines.is_empty()).then(|| Song { lines, word_synced, ..Default::default() })
+    (!lines.is_empty()).then(|| Song { lines, word_synced, raw: written, ..Default::default() })
 }
 
 fn timed_words(r: &RawLine, line_end: f64) -> Vec<Word> {
@@ -267,7 +277,7 @@ fn timed_words(r: &RawLine, line_end: f64) -> Vec<Word> {
     for (i, (t, s)) in merged.iter().enumerate() {
         let end = merged.get(i + 1).map(|n| n.1).unwrap_or(line_end).max(s + 0.05);
         // One fragment can still hold several words; share its time out.
-        let mut part = estimate(&tokens(t), *s, end - s, USUAL_PACE);
+        let mut part = estimate(&tokens(t), &rests(t), *s, end - s, USUAL_PACE);
         if let Some(l) = part.last_mut() {
             l.end = end.min(l.start + 4.0);
         }
@@ -295,13 +305,35 @@ fn pace(speed: &[Option<f64>], i: usize) -> f64 {
 }
 
 /// Roughly how long each word takes, in syllables.
-fn weights(tok: &[String]) -> Vec<f64> {
+fn weights(tok: &[String], rest: &[bool]) -> Vec<f64> {
     let n = tok.len();
-    tok.iter().enumerate().map(|(i, t)| (syllables(t) as f64 + 0.8) * if i + 1 == n && n > 1 { 1.8 } else { 1.0 }).collect()
+    let long = |i: usize, t: &str| {
+        let w = syllables(t) as f64 + 0.8;
+        if i + 1 == n && n > 1 { w * 1.8 } else if rest.get(i) == Some(&true) { w + COMMA } else { w }
+    };
+    tok.iter().enumerate().map(|(i, t)| long(i, t)).collect()
 }
 
-fn estimate(tok: &[String], start: f64, gap: f64, pace: f64) -> Vec<Word> {
-    let w = weights(tok);
+/// Singers like to breathe at a comma.
+const COMMA: f64 = 1.2;
+
+/// For every word of a line: does a comma or something like it follow?
+fn rests(line: &str) -> Vec<bool> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for t in tokens(line) {
+        let Some(i) = line[at..].find(&t) else { return vec![] };
+        if let Some(before) = out.last_mut() {
+            *before = line[at..at + i].contains([',', ';', ':', '.', '\u{2026}', '\u{2013}', '\u{2014}', '(', ')', '\u{3001}', '\u{3002}', '\u{ff0c}']) || line[at..at + i].contains(" - ") || line[..at].ends_with(['!', '?']);
+        }
+        out.push(false);
+        at += i + t.len();
+    }
+    out
+}
+
+fn estimate(tok: &[String], rest: &[bool], start: f64, gap: f64, pace: f64) -> Vec<Word> {
+    let w = weights(tok, rest);
     let total: f64 = w.iter().sum();
     // Lines are sung at the song's pace and may be followed by a rest; do not
     // stretch four words across a ten second gap.
@@ -310,7 +342,7 @@ fn estimate(tok: &[String], start: f64, gap: f64, pace: f64) -> Vec<Word> {
     let mut out = Vec::new();
     for (tx, wi) in tok.iter().zip(&w) {
         let d = dur * wi / total;
-        out.push(Word { text: tx.clone(), start: t, end: t + d });
+        out.push(Word { text: tx.clone(), start: t, end: t + d, more: vec![] });
         t += d;
     }
     out
@@ -396,17 +428,20 @@ fn split_cjk(s: &str) -> Vec<String> {
 /// Shorter rests than this belong to the singing.
 const REST: f64 = 6.0;
 
-/// Adds the title, and finds the parts where nobody sings. Without lyrics that is the
-/// whole song.
+/// Adds the title (and thanks, if somebody has to be thanked), and finds the parts where
+/// nobody sings. Without lyrics that is the whole song.
 pub fn with_title(song: Option<&Song>, title: &str, artist: &str, duration: f64) -> Song {
     let mut s = song.cloned().unwrap_or_default();
-    let tidy = |t: String| Line { words: tokens(&t).into_iter().map(|text| Word { text, start: 0.0, end: 0.0 }).collect() }.text();
+    let tidy = |t: String| Line { words: tokens(&t).into_iter().map(|text| Word { text, start: 0.0, end: 0.0, more: vec![] }).collect() }.text();
     s.title = [simple_title(title), first_artist(artist)].into_iter().map(tidy).filter(|t| !t.is_empty()).collect();
-    s.breaks = breaks(&s.lines, duration);
+    s.breaks = breaks(&s.lines, duration, if s.credit.is_some() { 1.5 } else { 3.0 });
+    if let (Some(c), 2) = (&s.credit, s.title.len()) {
+        s.title.push(c.text());
+    }
     s
 }
 
-fn breaks(lines: &[Line], duration: f64) -> Vec<Break> {
+fn breaks(lines: &[Line], duration: f64, least: f64) -> Vec<Break> {
     let mut out = Vec::new();
     // When the last word so far was over.
     let mut quiet: Option<f64> = None;
@@ -422,7 +457,7 @@ fn breaks(lines: &[Line], duration: f64) -> Vec<Break> {
         quiet = Some(quiet.map_or(b.end, |q| q.max(b.end)));
     }
     let start = quiet.map_or(0.0, |q| q + 1.0);
-    if duration <= 0.0 || duration - start >= 3.0 {
+    if duration <= 0.0 || duration - start >= least {
         out.push(Break { start, end: f64::INFINITY });
     }
     out

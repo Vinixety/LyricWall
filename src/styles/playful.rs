@@ -6,6 +6,7 @@ use crate::lyrics::{is_cjk, Line, Word};
 use crate::pictures;
 use crate::raster::Shape;
 use crate::scene::*;
+use crate::styles::LEAD;
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,7 +84,7 @@ pub fn cards(lines: &[Line], seed: u32) -> Vec<Card> {
             out.push(Card {
                 words: left[..n].to_vec(),
                 trick,
-                start: left[0].start - 0.08,
+                start: left[0].start - LEAD,
                 end: 0.0,
                 page: Page { angle: 0.0, edge: 1.0 },
                 tumble: rnd(seed ^ 23, roll) < 0.55,
@@ -125,7 +126,7 @@ pub fn draw(st: &mut Stage, cards: &[Card], seed: u32) {
     }
     let (cur, start) = (cards[now - 1].page, cards[now - 1].start);
     let from = if now > 1 { cards[now - 2].page } else { Page { edge: 1.0, ..cur } };
-    page(st, from, cur, start - 0.05);
+    page(st, from, cur, start - LEAD);
     for i in now.saturating_sub(3)..now {
         card(st, &cards[i], i as u32 ^ seed.rotate_left(7));
     }
@@ -155,7 +156,7 @@ fn page(st: &mut Stage, a: Page, b: Page, start: f64) {
 /// When letter `i` of `n` appears.
 fn born(w: &Word, i: usize, n: usize) -> f64 {
     let span = ((w.end - w.start) * 0.75).min(n as f64 * 0.075);
-    w.start - 0.05 + span * i as f64 / n.max(1) as f64
+    w.start - LEAD + span * i as f64 / n.max(1) as f64
 }
 
 fn card(st: &mut Stage, c: &Card, seed: u32) {

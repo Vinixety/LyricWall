@@ -3,6 +3,7 @@
 
 use crate::lyrics::Line;
 use crate::scene::*;
+use crate::styles::LEAD;
 
 pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
     let (v, t, pal) = (st.v, st.t, st.pal);
@@ -30,8 +31,8 @@ pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
         }
         x += em * 0.7;
     }
-    let now = beads.partition_point(|b| b.start - 0.1 <= t);
-    let pos: Vec<(f64, f32)> = beads.iter().map(|b| (b.start - 0.1, b.x)).collect();
+    let now = beads.partition_point(|b| b.start - LEAD <= t);
+    let pos: Vec<(f64, f32)> = beads.iter().map(|b| (b.start - LEAD, b.x)).collect();
     let last_end = lines.last().and_then(|l| l.words.last()).map_or(0.0, |w| w.end);
     let front = move |t: f64| -> f32 {
         let n = pos.partition_point(|p| p.0 <= t);
@@ -64,13 +65,13 @@ pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
             }
             // Facing us = 1, far side = -1 (and mirrored, as if made of glass).
             let face = turn.cos();
-            let glow = if current { smooth(0.0, 0.18, (t - b.start + 0.1) as f32) } else { 0.0 };
+            let glow = if current { smooth(0.0, 0.18, (t - b.start + LEAD) as f32) } else { 0.0 };
             let base = if sung { 0.62 } else { 0.34 };
             let alpha = (base + (1.0 - base) * glow) * (0.10 + 0.90 * smooth(-0.35, 0.6, face)) * (1.0 - smooth(4.5, 8.0, turn.abs()));
             let front = &front;
             let at = move |t: f64| -> Pose {
                 let a = (along - front(t)) / radius;
-                let pop = if current { 0.10 * ring(t - b.start + 0.1, 8.0).max(0.0) } else { 0.0 };
+                let pop = if current { 0.10 * ring(t - b.start + LEAD, 8.0).max(0.0) } else { 0.0 };
                 let p = pose(radius * 1.12 * a.sin(), way * climb * a / std::f32::consts::TAU).scale(1.0 + pop);
                 let r = 0.10 * way;
                 let (x, y) = (p.x * r.cos() - p.y * r.sin(), p.x * r.sin() + p.y * r.cos());

@@ -3,8 +3,7 @@
 
 use crate::lyrics::Word;
 use crate::scene::*;
-
-const LEAD: f64 = 0.12;
+use crate::styles::LEAD;
 
 /// 0 = centre stage, 1, 2, 3 = waiting further back, below 0 = flying past.
 pub fn queue_slot(words: &[Word], i: usize, t: f64) -> f32 {
@@ -67,6 +66,7 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
         let near = smooth(1.1, 0.1, k.max(0.0));
         let col = mix4(pal.far, pal.near, near);
         let soft = if k < 0.0 { -k * 3.5 } else { 0.0 };
-        st.letter(&s, 0, Look { alpha: alpha * soon, soft, col: (col, mix4(col, [1.0; 4], 0.18 * near)) }, &at);
+        let cut = st.slices(&s, w, Face::Sans, false);
+        st.sung(&s, &cut, 1.0 - 0.62 * near, Look { alpha: alpha * soon, soft, col: (col, mix4(col, [1.0; 4], 0.18 * near)) }, &at);
     }
 }

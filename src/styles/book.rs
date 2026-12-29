@@ -3,6 +3,7 @@
 
 use crate::lyrics::Line;
 use crate::scene::*;
+use crate::styles::LEAD;
 use std::sync::OnceLock;
 
 // Written for this app, so there is no book that could mind.
@@ -67,8 +68,8 @@ pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
     let head = |t: f64| -> f32 {
         let mut h = 0f32;
         for (w, p) in words.iter().zip(&place) {
-            if t >= w.start - 0.04 {
-                let f = ((t - w.start + 0.04) / (w.end - w.start).clamp(0.10, 1.2)) as f32;
+            if t >= w.start - LEAD {
+                let f = ((t - w.start + LEAD) / (w.end - w.start).clamp(0.10, 1.2)) as f32;
                 h = h.max(p.0 + p.1 * f.min(1.0));
             }
         }

@@ -1,9 +1,10 @@
 //! Turns "song + playback time" into textured quads. Everything here is a pure
 //! function of time, so seeking, pausing and resuming can never get out of step.
 
-use crate::lyrics::is_mark;
+use crate::lyrics::{is_mark, Word};
 use crate::raster::Shape;
 use crate::sound::Sound;
+use crate::styles::LEAD;
 use std::rc::Rc;
 
 pub type Rgba = [f32; 4];
@@ -110,6 +111,22 @@ pub struct Glyph {
     pub tex_w: f32,
     /// Where that rectangle's left edge sits when the word is laid out.
     pub x: f32,
+}
+
+/// One word of a text that is drawn as one piece.
+#[derive(Clone, Copy, Debug)]
+pub struct Slice {
+    pub g: Glyph,
+    /// Where it begins in the whole piece.
+    pub dx: f32,
+    pub start: f64,
+}
+
+impl Slice {
+    /// `wait` before it is sung, then 1.
+    pub fn strength(&self, t: f64, wait: f32) -> f32 {
+        wait + (1.0 - wait) * smooth(-LEAD as f32, 0.03, (t - self.start) as f32)
+    }
 }
 
 #[derive(Debug)]
@@ -360,6 +377,40 @@ impl Stage<'_> {
         self.out.extend(quad(&self.v, s, &g, self.t, l.soft, l.alpha, l.col, &f));
     }
 
+    /// Cuts a text that is one piece into its words, so that each can appear when it is sung.
+    pub fn slices(&mut self, s: &Sprite, w: &Word, face: Face, upper: bool) -> Vec<Slice> {
+        let Some(g) = s.glyphs.first().copied() else { return vec![] };
+        if w.more.is_empty() || s.glyphs.len() > 1 {
+            return vec![Slice { g, dx: 0.0, start: w.start }];
+        }
+        let mut wide = |t: &str| if upper { self.sp.measure(&t.to_uppercase(), face) } else { self.sp.measure(t, face) };
+        let all = wide(&w.text).max(1e-6);
+        // In the middle of the space between two words.
+        let mut cuts: Vec<(f32, f64)> = vec![(0.0, w.start)];
+        for (i, start) in &w.more {
+            let (a, b) = (wide(w.text[..*i].trim_end()), wide(&w.text[..*i]));
+            cuts.push(((a + b) * 0.5 / all * s.advance - g.x, *start));
+        }
+        (0..cuts.len())
+            .map(|i| {
+                let from = cuts[i].0.clamp(0.0, g.tex_w);
+                let to = cuts.get(i + 1).map_or(g.tex_w, |c| c.0).clamp(from, g.tex_w);
+                Slice { g: Glyph { tex_x: g.tex_x + from, tex_w: to - from, x: g.x + from }, dx: from, start: cuts[i].1 }
+            })
+            .collect()
+    }
+
+    /// Like `letter` for a text that is one piece. Words in it that are not sung yet only
+    /// have `wait` of their strength.
+    pub fn sung(&mut self, s: &Sprite, cut: &[Slice], wait: f32, l: Look, at: &dyn Fn(f64) -> Pose) {
+        let Some(full) = s.glyphs.first().copied() else { return };
+        for c in cut {
+            let f = |t: f64, x: f32, y: f32| at(t).point(c.dx + x - full.tex_w * 0.5, y - s.mid);
+            let alpha = l.alpha * c.strength(self.t, wait);
+            self.out.extend(quad(&self.v, s, &c.g, self.t, l.soft, alpha, l.col, &f));
+        }
+    }
+
     /// Draws a whole word (or shape) as one piece around its middle.
     pub fn whole(&mut self, s: &Sprite, l: Look, at: &dyn Fn(f64) -> Pose) {
         for i in 0..s.glyphs.len() {
@@ -378,14 +429,14 @@ impl Stage<'_> {
         self.out.extend(build_quad(&self.v, 0, fill, [w, h], [0.0, 0.0, 1.0, 1.0], self.t, l.soft, l.alpha, l.col, &f));
     }
 
-    /// Only the part of a word between two heights (0 = top of the picture, 1 = bottom).
-    pub fn strip(&mut self, s: &Sprite, from: f32, to: f32, l: Look, at: &dyn Fn(f64) -> Pose) {
-        for i in 0..s.glyphs.len() {
-            let g = s.glyphs[i];
-            let dx = middle(s, i) - s.advance * 0.5;
-            let f = |t: f64, x: f32, y: f32| at(t).point(x + dx - g.tex_w * 0.5, y + from * s.h - s.mid);
-            let uv = [g.tex_x / s.w, from, (g.tex_x + g.tex_w) / s.w, to];
-            self.out.extend(build_quad(&self.v, s.id, Fill::Text, [g.tex_w, (to - from) * s.h], uv, self.t, l.soft, l.alpha, l.col, &f));
+    /// Like `sung`, but only the part between two heights (0 = top of the picture, 1 = bottom).
+    pub fn strip(&mut self, s: &Sprite, cut: &[Slice], wait: f32, [from, to]: [f32; 2], l: Look, at: &dyn Fn(f64) -> Pose) {
+        let Some(full) = s.glyphs.first().copied() else { return };
+        for c in cut {
+            let f = |t: f64, x: f32, y: f32| at(t).point(c.dx + x - full.tex_w * 0.5, y + from * s.h - s.mid);
+            let uv = [c.g.tex_x / s.w, from, (c.g.tex_x + c.g.tex_w) / s.w, to];
+            let alpha = l.alpha * c.strength(self.t, wait);
+            self.out.extend(build_quad(&self.v, s.id, Fill::Text, [c.g.tex_w, (to - from) * s.h], uv, self.t, l.soft, alpha, l.col, &f));
         }
     }
 

@@ -6,6 +6,7 @@ use crate::lyrics::Line;
 use crate::pictures;
 use crate::raster::Shape;
 use crate::scene::*;
+use crate::styles::LEAD;
 use std::f32::consts::TAU;
 
 /// Slant of the letters.
@@ -40,9 +41,9 @@ struct Placed {
 }
 
 pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
-    let now = lines.partition_point(|l| l.words[0].start - 0.12 <= st.t);
+    let now = lines.partition_point(|l| l.words[0].start - LEAD <= st.t);
     for i in now.saturating_sub(2)..now {
-        let end = lines.get(i + 1).map_or(f64::MAX, |l| l.words[0].start - 0.12).min(lines[i].words.last().unwrap().end + 2.4);
+        let end = lines.get(i + 1).map_or(f64::MAX, |l| l.words[0].start - LEAD).min(lines[i].words.last().unwrap().end + 2.4);
         if st.t < end + 0.25 {
             line(st, &lines[i], end, i as u32, seed);
         }
@@ -52,7 +53,7 @@ pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
 fn line(st: &mut Stage, l: &Line, end: f64, k: u32, plan: u32) {
     let (v, t, pal) = (st.v, st.t, st.pal);
     let seed = k ^ plan.rotate_left(5);
-    let begin = l.words[0].start - 0.12;
+    let begin = l.words[0].start - LEAD;
     let set = SETS[(k as usize + plan as usize) % SETS.len()];
     let has = |d: Doodle| set.contains(&d);
 
@@ -93,7 +94,7 @@ fn line(st: &mut Stage, l: &Line, end: f64, k: u32, plan: u32) {
     // Out of the way before the next line begins.
     let gone = 1.0 - smooth(-0.05, 0.06, (t - end) as f32);
     let lift = move |t: f64| -v.h * 0.10 * smooth(-0.07, 0.10, (t - end) as f32);
-    let typed = l.words.partition_point(|w| w.start - 0.06 <= t);
+    let typed = l.words.partition_point(|w| w.start - LEAD <= t);
     let cur = typed.saturating_sub(1);
 
     // The word that gets the special treatment: the last strong one.
@@ -148,7 +149,7 @@ fn line(st: &mut Stage, l: &Line, end: f64, k: u32, plan: u32) {
         let col = if i == cur { mix4(pal.ink2, pal.ink, smooth(0.0, 0.3, age(t, w.end + 0.5))) } else { pal.ink };
         let mut head = p.x;
         for g in 0..n {
-            let b = w.start - 0.05 + span * g as f64 / n as f64;
+            let b = w.start - LEAD + span * g as f64 / n as f64;
             if t < b {
                 break;
             }
@@ -160,7 +161,7 @@ fn line(st: &mut Stage, l: &Line, end: f64, k: u32, plan: u32) {
         }
         if i == cur {
             // A solid block runs ahead while typing, then a thin blinking line waits.
-            let busy = t < w.start - 0.05 + span;
+            let busy = t < w.start - LEAD + span;
             let y = p.y;
             if busy {
                 let bw = (p.x + p.w - head).min(em * 0.9).max(em * 0.12);
