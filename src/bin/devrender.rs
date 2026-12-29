@@ -34,7 +34,10 @@ fn main() {
     let dims: Vec<usize> = String::from_utf8_lossy(it.next().unwrap()).split(' ').map(|v| v.parse().unwrap()).collect();
     it.next();
     let px = it.next().unwrap().chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
-    let mut r = gfx::Renderer::new(art::palette(&art::Image { w: dims[0], h: dims[1], px }, seed)).unwrap();
+    // An eleventh one gives lines of the settings file, for example "background=navy;size=80".
+    let settings = a.get(11).cloned().unwrap_or_default();
+    let taste = lyricwall::theme::Taste::read(|k| settings.split(';').find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string));
+    let mut r = gfx::Renderer::new(taste.colours(&art::palette(&art::Image { w: dims[0], h: dims[1], px }, seed), seed)).unwrap();
     // Pictures for looking at are complete; for measuring, everything is as in the program.
     if a[6] != "-" {
         r.patience = std::time::Duration::from_secs(10);
@@ -89,9 +92,9 @@ fn main() {
             // The song changes at second 6; before that, `tenth argument` covers are done.
             let (n, since) = if pos < 6.0 { (seed, 100.0) } else { (seed + 1, pos - 6.0) };
             let spin = [pos as f32 * 3.49, 3.49 / 60.0];
-            r.draw_study(&s, &gfx::Moment { pages: &pages, pos, clock: pos, through: (pos / 76.0) as f32, spin, cover: Some((n, n.saturating_sub(7), since)) }).unwrap();
+            r.draw_study(&s, &gfx::Moment { pages: &pages, pos, clock: pos, now: pos, through: (pos / 76.0) as f32, spin, cover: Some((n, n.saturating_sub(7), since)), adlibs: true }).unwrap();
         } else {
-            r.draw(&s, &gfx::Frame { plan: &plan, pos, clock: 40.0 + pos, sound });
+            r.draw(&s, &gfx::Frame { plan: &plan, pos, clock: 40.0 + pos * taste.pace(), now: 40.0 + pos, sound, taste });
         }
         r.end_frame();
         let took = c.elapsed();

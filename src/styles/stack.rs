@@ -78,9 +78,9 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
     let text = |r: &[Word]| r.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
     let count = sc.rows.len() as f32;
     let (space, high) = (0.24, if sc.giant { 0.98 } else { 1.10 });
-    let mut em = v.h * if sc.giant { 0.40 } else { 0.150 };
+    let mut em = v.h * st.size * if sc.giant { 0.40 } else { 0.150 };
     for r in &sc.rows {
-        em = em.min(st.fit(&text(r), Face::Sans, v.w * if sc.giant { 0.86 } else { 0.80 }, em));
+        em = em.min(st.fit_in(&text(r), Face::Sans, v.w * if sc.giant { 0.86 } else { 0.80 }, em));
     }
     em = em.min(v.h * 0.82 / (count * high));
     let pitch = em * high;

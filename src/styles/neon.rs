@@ -62,7 +62,7 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
     let (v, t) = (st.v, st.t);
     let [hot, pale, _] = st.pal.trio;
     let text = mix4(hot, pale, 0.42);
-    let dark = [0.03, 0.025, 0.04, 1.0];
+    let dark = mix4([0.03, 0.025, 0.04, 1.0], st.pal.mark[1], st.pal.own);
     let rows = &sc.rows;
     // Pictures: never two in a row, and none twice.
     let mut used: Vec<char> = Vec::new();
@@ -82,7 +82,7 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
     }
     const SPACE: f32 = 0.25;
     const PIC: f32 = 1.02;
-    let mut em = v.h * 0.112;
+    let mut em = v.h * 0.112 * st.size;
     for (r, p) in rows.iter().zip(&pics) {
         let w: f32 = r.iter().zip(p).map(|(w, p)| st.sp.measure(&w.text, Face::Sans) + SPACE + if p.is_some() { PIC + 0.08 } else { 0.0 }).sum();
         em = em.min(v.w * 0.82 / w.max(0.5));
@@ -122,7 +122,7 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
             let (pad, x1) = (em * 0.07, |t: f64| left(t, i) + wide[i].0 + wide[i].1);
             let reach = (wide[i].1 + 2.0 * pad) * sel;
             if sel > 0.0 {
-                st.block(Fill::Solid, reach.max(1.0), em * 1.16, ink(mix4(hot, pale, 0.55)).alpha(fade(18)), &|t| pose(x1(t) + pad - reach * 0.5, y(t)));
+                st.block(Fill::Solid, reach.max(1.0), em * 1.16, ink(mix4(mix4(hot, pale, 0.55), st.pal.mark[0], st.pal.own)).alpha(fade(18)), &|t| pose(x1(t) + pad - reach * 0.5, y(t)));
             }
             let n = s.glyphs.len();
             let span = ((w.end - w.start) * 0.6).min(n as f64 * 0.055);

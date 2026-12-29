@@ -61,6 +61,14 @@ fn shot(st: &mut Stage, s: &Shot, k: u32, plan: u32) {
     let big_text = s.big.text.to_uppercase();
     let lead_text = s.lead.iter().map(|w| w.text.to_uppercase()).collect::<Vec<_>>().join(" ");
     let big_em = st.fit(&big_text, Face::Sans, v.w * 0.76, v.h * 0.48);
+    let m = st.lively;
+    let side = if rnd(seed, 1) < 0.65 { 1.0 } else { -1.0f32 };
+    let yaw = (0.20 + 0.12 * rnd(seed, 3)) * side * (0.5 + 0.5 * m);
+    // The near end of the word looks larger; it stays on the screen all the same.
+    let (sin, cos) = (yaw.abs() + 0.05).sin_cos();
+    let reach = v.w * 0.475;
+    let widest = 2.0 * reach / (cos + reach * sin / (1.6 * v.h)) / 1.07;
+    let big_em = big_em.min(st.fit_in(&big_text, Face::Sans, widest, f32::MAX));
     let lead_em = if lead_text.is_empty() { 0.0 } else { st.fit(&lead_text, Face::Sans, v.w * 0.62, (v.h * 0.17).min(big_em * 0.6)) };
     let Some(big) = st.text(&big_text, Face::Sans, big_em) else { return };
     let lead = if lead_text.is_empty() { None } else { st.text(&lead_text, Face::Sans, lead_em) };
@@ -69,9 +77,7 @@ fn shot(st: &mut Stage, s: &Shot, k: u32, plan: u32) {
     let enter = (k * 5 + plan) % 6;
     let leave = (k * 3 + plan / 7) % 5;
     let below = rnd(seed, 5) < 0.3;
-    let side = if rnd(seed, 1) < 0.65 { 1.0 } else { -1.0f32 };
-    let tilt = -(0.075 + 0.055 * rnd(seed, 2)) * side;
-    let yaw = (0.20 + 0.12 * rnd(seed, 3)) * side;
+    let tilt = -(0.075 + 0.055 * rnd(seed, 2)) * side * (0.5 + 0.5 * m);
     let away = if k % 2 == 0 { -1.0 } else { 1.0f32 };
     let life = (s.end - s.start).max(0.3);
     let (sin, cos) = tilt.sin_cos();
@@ -140,20 +146,20 @@ fn shot(st: &mut Stage, s: &Shot, k: u32, plan: u32) {
                 let (r1, r2, r3) = (r(1), r(2), r(3));
                 let at = move |t: f64, x: f32, y: f32| -> [f32; 3] {
                     let a = (t - born).max(0.0);
-                    let swing = ring(a, 13.0);
-                    let settle = (-a as f32 * 12.0).exp();
+                    let swing = ring(a, 13.0) * m;
+                    let settle = (-a as f32 * 12.0).exp() * m;
                     let (mut z, mut wide, mut roll, mut dx, mut dy) = (1.0, 1.0, 0.0, 0.0, 0.0);
                     match enter {
                         // Slams in slightly too big, overshoots, then settles.
                         0 => (z, roll) = (1.0 + 0.75 * swing, r1 * 0.5 * settle),
                         // Falls from above and bounces.
-                        1 => (dy, roll) = (-v.h * 0.45 * ring(a, 9.0), r1 * 0.3 * settle),
+                        1 => (dy, roll) = (-v.h * 0.45 * ring(a, 9.0) * m, r1 * 0.3 * settle),
                         // Swings up from below like a door on its corner.
-                        2 => (dy, roll) = (v.h * 0.38 * settle, side * 1.1 * ring(a, 9.0)),
+                        2 => (dy, roll) = (v.h * 0.38 * settle, side * 1.1 * ring(a, 9.0) * m),
                         // Whips in from the side.
                         3 => dx = away * v.w * 0.45 * settle,
                         // Flips around like a sign.
-                        4 => (wide, z) = ((std::f32::consts::FRAC_PI_2 * ring(a, 7.0)).cos(), 1.0 + 0.2 * settle),
+                        4 => (wide, z) = ((std::f32::consts::FRAC_PI_2 * ring(a, 7.0) * m.min(1.0)).cos(), 1.0 + 0.2 * settle),
                         // Flies together from everywhere.
                         _ => (dx, dy, roll) = (r2 * v.w * 0.9 * settle, r3 * v.h * 1.1 * settle, r1 * 5.0 * settle),
                     }
@@ -170,7 +176,7 @@ fn shot(st: &mut Stage, s: &Shot, k: u32, plan: u32) {
                 };
                 let (fa, fb) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
                 let flash = (-age * 5.0).exp() * 0.8;
-                let col = |f: f32| mix4(mix4(ca, cb, f), [1.0; 4], flash);
+                let col = |f: f32| mix4(mix4(ca, cb, f), pal.spark, flash);
                 let q = if shadow {
                     quad(&v, sprite, g, t, blur, alpha * 0.5, (pal.shadow, pal.shadow), &at)
                 } else {

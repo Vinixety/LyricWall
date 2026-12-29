@@ -18,6 +18,7 @@ mod app {
     use lyricwall::scene::Style;
     use lyricwall::state::{now, Lyrics, Prefs, Screen, Shared};
     use lyricwall::styles::{seed, Show};
+    use lyricwall::theme::Taste;
     use lyricwall::install::{Outcome, Place};
     use lyricwall::{learn, listen, log, lyrics, media, painter, still, tapwin, update};
     use std::cell::RefCell;
@@ -139,6 +140,8 @@ mod app {
             study: on("study"),
             update: yes("update"),
             share: yes("share"),
+            pause: yes("freeze"),
+            taste: Taste::read(get),
         }
     }
 
@@ -155,9 +158,10 @@ mod app {
         };
         let yes = |b: bool| if b { "yes" } else { "no" };
         let mut t = format!("show={show}\noffset={:.1}\n", p.offset);
-        for (k, v) in [("guess_timing", p.guess), ("start_set", p.start_set), ("hear", p.hear), ("study", p.study), ("update", p.update), ("share", p.share)] {
+        for (k, v) in [("guess_timing", p.guess), ("start_set", p.start_set), ("hear", p.hear), ("study", p.study), ("update", p.update), ("share", p.share), ("freeze", p.pause)] {
             t += &format!("{k}={}\n", yes(v));
         }
+        t += &p.taste.write();
         let _ = std::fs::write(folder().join("settings.txt"), t);
     }
 

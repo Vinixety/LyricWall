@@ -297,6 +297,8 @@ pub struct Page {
     start: f64,
     end: f64,
     lines: Vec<Vec<(String, f64, f64)>>,
+    /// Ad-libs, small below the rest.
+    asides: Vec<Vec<(String, f64, f64)>>,
     /// Song title and artist instead of lyrics.
     title: bool,
 }
@@ -321,7 +323,7 @@ impl Pages {
         for p in &mut self.all {
             f(&mut p.start, Kind::Start);
             f(&mut p.end, Kind::Start);
-            for w in p.lines.iter_mut().flatten() {
+            for w in p.lines.iter_mut().chain(&mut p.asides).flatten() {
                 f(&mut w.1, Kind::Start);
                 f(&mut w.2, Kind::End);
             }
@@ -347,8 +349,10 @@ const TURN: f64 = 0.20;
 
 fn pages(song: &Song) -> Vec<Page> {
     let mut out: Vec<Page> = Vec::new();
-    for l in song.lines.iter().filter(|l| !l.words.is_empty()) {
-        let words: Vec<_> = l.words.iter().map(|w| (w.text.clone(), w.start, w.end)).collect();
+    let apart = crate::adlibs::apart(song);
+    let words = |l: &crate::lyrics::Line| l.words.iter().map(|w| (w.text.clone(), w.start, w.end)).collect::<Vec<_>>();
+    for l in apart.main.iter().filter(|l| !l.words.is_empty()) {
+        let words = words(l);
         let start = words[0].1;
         let size = |ls: &[Vec<(String, f64, f64)>]| ls.iter().flatten().map(|w| w.0.chars().count() + 1).sum::<usize>();
         let new = size(std::slice::from_ref(&words));
@@ -359,7 +363,7 @@ fn pages(song: &Song) -> Vec<Page> {
         if fits {
             out.last_mut().unwrap().lines.push(words);
         } else {
-            out.push(Page { start, end: f64::INFINITY, lines: vec![words], title: false });
+            out.push(Page { start, end: f64::INFINITY, lines: vec![words], asides: vec![], title: false });
         }
     }
     for b in &song.breaks {
@@ -377,13 +381,19 @@ fn pages(song: &Song) -> Vec<Page> {
                     .collect()
             })
             .collect();
-        out.push(Page { start: b.start.max(0.0), end: b.end, lines, title: true });
+        out.push(Page { start: b.start.max(0.0), end: b.end, lines, asides: vec![], title: true });
     }
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
     for i in 0..out.len() {
         let next = out.get(i + 1).map_or(f64::INFINITY, |n| n.start);
         let last = out[i].lines.last().and_then(|l| l.last()).map_or(0.0, |w| w.2);
         out[i].end = next.min(if out[i].title { out[i].end } else { last + 6.0 });
+    }
+    for a in &apart.asides {
+        let n = out.partition_point(|p| p.start <= a.words[0].start);
+        if let Some(p) = out.get_mut(n.max(1) - 1) {
+            p.asides.push(words(a));
+        }
     }
     out
 }
@@ -406,21 +416,24 @@ fn wall(v: View, room: &Room) -> [f32; 4] {
     [r - w, t, w, b - t]
 }
 
-pub fn write(st: &mut Stage, Pages { all: pages, .. }: &Pages) {
+pub fn write(st: &mut Stage, Pages { all: pages, .. }: &Pages, adlibs: bool) {
     let v = st.v;
     let area = wall(v, room(v));
     let n = pages.partition_point(|p| p.start - 0.1 <= st.t);
     for p in &pages[n.saturating_sub(2)..n] {
-        page(st, p, area);
+        page(st, p, area, adlibs);
     }
 }
 
-fn page(st: &mut Stage, p: &Page, [x0, y0, w, h]: [f32; 4]) {
+fn page(st: &mut Stage, p: &Page, [x0, y0, w, h]: [f32; 4], adlibs: bool) {
     let t = st.t;
     let gone = smooth(-TURN as f32, 0.30, age(t, p.end));
     if gone >= 1.0 {
         return;
     }
+    let (all, asides) = (h, if adlibs { p.asides.as_slice() } else { &[] });
+    // The ad-libs have a small row of their own.
+    let h = if asides.is_empty() { h } else { h * 0.84 };
     // As large as possible: try sizes until every row fits.
     let most = if room(st.v).tall { 0.21 } else { 0.27 } * if p.title { 1.35 } else { 1.0 };
     let mut em = h * most;
@@ -457,6 +470,29 @@ fn page(st: &mut Stage, p: &Page, [x0, y0, w, h]: [f32; 4]) {
             x += s.advance + em * SPACE;
         }
         y += em * PITCH * 0.5;
+    }
+    for (i, a) in asides.iter().enumerate() {
+        // Each stays until the next one, or for a moment.
+        let last = a.last().map_or(0.0, |w| w.2) + 2.5;
+        let end = asides.get(i + 1).map_or(last, |n| last.min(n[0].1));
+        let alpha = (1.0 - gone) * (1.0 - smooth(-0.25, 0.0, age(t, end)));
+        if t < a[0].1 || alpha <= 0.0 {
+            continue;
+        }
+        let text = a.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
+        let em = st.fit_in(&text, Face::Script, w * 0.7, all * 0.15);
+        let long = st.sp.measure(&text, Face::Script) * em;
+        // Now on the left, now on the right, a little crooked.
+        let (left, lean) = if i % 2 == 0 { (x0 + w * 0.04, -0.035f32) } else { (x0 + w * 0.96 - long, 0.03) };
+        let mut x = 0.0;
+        for (text, a, _) in a {
+            let Some(s) = st.sp.sprite(text, Face::Script, em as u32, false) else { continue };
+            let dx = x + s.advance * 0.5;
+            let at = pose(left + dx, y0 + all * 0.95 + (dx - long * 0.5) * lean).roll(lean);
+            let wet = 1.0 - smooth(0.0, 0.25, age(t, *a));
+            st.letter(&s, 0, ink(INK).alpha(0.72 * alpha * smooth(0.0, 0.2, age(t, *a))).soft(2.0 * wet), &|_| at);
+            x += s.advance + em * SPACE;
+        }
     }
 }
 
@@ -585,7 +621,7 @@ mod tests {
         let song = with_title(Some(&parse_lrc(src, 60.0).unwrap()), "The Title", "Artist", 60.0);
         let p = pages(&song);
         assert!(p[0].title && p.last().unwrap().title);
-        let words: usize = p.iter().filter(|p| !p.title).flat_map(|p| &p.lines).map(|l| l.len()).sum();
+        let words: usize = p.iter().filter(|p| !p.title).flat_map(|p| p.lines.iter().chain(&p.asides)).map(|l| l.len()).sum();
         assert_eq!(words, song.lines.iter().map(|l| l.words.len()).sum::<usize>());
         assert!(p.windows(2).all(|w| w[0].end <= w[1].start && w[0].start < w[1].start));
         // All of it stays on the free part of the wall.

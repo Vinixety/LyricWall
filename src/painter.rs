@@ -7,6 +7,7 @@ use crate::learn::{Live, Pace};
 use crate::sound::Sound;
 use crate::state::{now, Screen, Shared};
 use crate::styles::{Plan, Show};
+use crate::theme::Taste;
 use crate::{desktop, listen, log, scene, still, study};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,8 +35,9 @@ const LOOK_EVERY: f64 = 0.35;
 /// Frozen or hidden everywhere for this long: let go of the graphics card.
 const RELEASE_AFTER: f64 = 1.5;
 
-/// What a picture was made for: the song, the look, study mode and the cover.
-type Made = (u64, Show, bool, u64);
+/// What a picture was made for: the song, the look, study mode, the cover, and colours,
+/// size and movement.
+type Made = (u64, Show, bool, u64, Taste);
 
 /// One monitor's wallpaper. It moves, or it is frozen: then `still.rs` shows a plain image.
 struct Pane {
@@ -211,7 +213,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
     let mut panes: Vec<Pane> = Vec::new();
     let mut screens_id = 0;
     let mut gpu: Option<Renderer> = None;
-    let mut art_id = 0;
+    let (mut art_id, mut taste) = (0, Taste::default());
     let mut last = now();
     let mut busy = f64::MIN; // last time music was playing
     let lookout = desktop::Lookout::default();
@@ -284,7 +286,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
         begun = (begun || (before && present)) && there;
         before &= !begun;
 
-        let key: Made = (song_id, prefs.show, prefs.study && !no_desk, cur_art);
+        let key: Made = (song_id, prefs.show, prefs.study && !no_desk, cur_art, prefs.taste);
         let stale = begun && !locked && panes.iter().any(|p| p.made != Some(key));
         let looking = music || stale;
         if looking && begin - looked > LOOK_EVERY {
@@ -297,7 +299,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
                 if !known {
                     p.gate = Gate::default();
                 }
-                let hit = apps.iter().find(|a| blocks(&a.rect, a.maximised, &p.screen.full, &p.screen.work));
+                let hit = apps.iter().filter(|_| prefs.pause).find(|a| blocks(&a.rect, a.maximised, &p.screen.full, &p.screen.work));
                 p.gate.update(hit.is_some(), begin);
                 if hit.is_none() && p.frozen.is_some() {
                     still::again(p.screen.hwnd); // just uncovered
@@ -377,11 +379,11 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
         drawn_at = begin;
         late.step(begin);
         let ease = scene::smooth(0.0, SLOW as f32, left.max(stir - begin) as f32) as f64;
-        flow += dt * ease;
+        flow += dt * ease * prefs.taste.pace();
 
         if gpu.is_none() {
-            art_id = cur_art;
-            match Renderer::new(palette) {
+            (art_id, taste) = (cur_art, prefs.taste);
+            match Renderer::new(taste.colours(&palette, seed)) {
                 Ok(r) => gpu = Some(r),
                 Err(e) => {
                     log(&format!("graphics: {e}; retrying"));
@@ -391,9 +393,13 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
             }
         }
         let r = gpu.as_mut().unwrap();
-        if cur_art != art_id {
-            art_id = cur_art;
-            r.set_palette(palette, flow);
+        if (cur_art, prefs.taste) != (art_id, taste) {
+            // The colours only fade when they really change, not with every step of a slider.
+            let colours = prefs.taste.colours(&palette, seed);
+            if colours != r.palette() {
+                r.set_palette(colours, begin);
+            }
+            (art_id, taste) = (cur_art, prefs.taste);
         }
 
         // Fade out, change over, fade in.
@@ -464,9 +470,11 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
                     pages: &desk.pages.as_ref().unwrap().1,
                     pos,
                     clock: flow,
+                    now: begin,
                     through: desk.arm as f32,
                     spin: [desk.angle as f32, (desk.speed * dt) as f32],
                     cover: desk.pile.now(begin),
+                    adlibs: prefs.taste.adlibs,
                 };
                 if let Err(e) = r.draw_study(s, &moment) {
                     log(&format!("study mode: {e}"));
@@ -480,7 +488,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
                 }
                 let plan = &mut p.plan.as_mut().unwrap().1;
                 plan.follow(&pace.timing, pos);
-                r.draw(s, &Frame { plan, pos, clock: flow, sound });
+                r.draw(s, &Frame { plan, pos, clock: flow, now: begin, sound, taste });
             }
             p.melt = p.melt.take().filter(|m| p.live && m.1 < 1.0);
             if let Some((v, e)) = &mut p.melt {

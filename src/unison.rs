@@ -129,6 +129,8 @@ fn ttml(src: &str) -> Vec<RawLine> {
     let mut line: Option<RawLine> = None;
     // For every open span: when it starts, and whether it is not part of the words.
     let mut open: Vec<(Option<f64>, bool)> = Vec::new();
+    // Where the background vocals began: which span, and how much there was before.
+    let mut behind: Option<(usize, usize, usize)> = None;
     let mut rest = src;
     while !rest.is_empty() {
         let text = rest.find('<').unwrap_or(rest.len());
@@ -164,14 +166,24 @@ fn ttml(src: &str) -> Vec<RawLine> {
         match (name, tag.starts_with('/'), tag.ends_with('/')) {
             ("p", false, false) => {
                 open.clear();
+                behind = None;
                 line = begin().map(|start| RawLine { start, end: attribute(tag, "end").and_then(|e| time(&e)), text: String::new(), words: vec![] });
             }
             ("p", true, _) => out.extend(line.take().filter(|l| !l.text.trim().is_empty())),
             ("span", false, false) => {
                 let other = attribute(tag, "ttm:role").or_else(|| attribute(tag, "role")).is_some_and(|r| r.contains("translation") || r.contains("roman"));
                 open.push((begin(), other));
+                if let (Some(l), true, None) = (&line, attribute(tag, "ttm:role").is_some_and(|r| r == "x-bg"), behind) {
+                    behind = Some((open.len(), l.text.len(), l.words.len()));
+                }
             }
             ("span", true, _) => {
+                if let (Some(l), Some((n, text, words))) = (&mut line, behind) {
+                    if n == open.len() {
+                        behind = None;
+                        bracket(l, text, words);
+                    }
+                }
                 open.pop();
             }
             ("br", ..) => {
@@ -183,6 +195,29 @@ fn ttml(src: &str) -> Vec<RawLine> {
         }
     }
     out
+}
+
+/// Puts brackets around background vocals that have none, as everywhere else.
+fn bracket(l: &mut RawLine, text: usize, words: usize) {
+    let added = &l.text[text..];
+    if added.trim().is_empty() || added.contains(['(', ')']) {
+        return;
+    }
+    let ends = |s: &str| (s.len() - s.trim_start().len(), s.trim_end().len());
+    let wrap = |s: &mut String, from: usize| {
+        let (a, b) = ends(&s[from..]);
+        s.insert(from + b, ')');
+        s.insert(from + a, '(');
+    };
+    wrap(&mut l.text, text);
+    match &mut l.words[words..] {
+        [] => {}
+        [one] => wrap(&mut one.0, 0),
+        [first, .., last] => {
+            first.0.insert(ends(&first.0).0, '(');
+            last.0.insert(ends(&last.0).1, ')');
+        }
+    }
 }
 
 #[cfg(test)]
@@ -206,6 +241,20 @@ mod tests {
         assert_eq!(s.lines[1].text(), "Rock & roll 'n' such");
         let c = s.credit.unwrap();
         assert_eq!((c.name.as_str(), c.song.as_str(), c.person.as_str()), ("Some One", "https://unison.betterlyrics.org/song/Ugr4KKK_SqY", "https://unison.betterlyrics.org/curator/ab12"));
+    }
+
+    #[test]
+    fn background_vocals_are_in_brackets() {
+        let p = |bg: &str| {
+            let t = format!(r#"<tt><p begin="1" end="9"><span begin="1" end="2">Paper</span> <span begin="2" end="3">boats</span> <span ttm:role="x-bg">{bg}</span></p><p begin="10" end="12">All the way home</p></tt>"#);
+            let s = crate::lyrics::build(ttml(&t), 20.0).unwrap();
+            let a = crate::adlibs::apart(&s);
+            (a.main[0].text(), a.asides.iter().map(|l| l.text()).collect::<Vec<_>>())
+        };
+        for bg in [r#"<span begin="4" end="5">oh</span> <span begin="5" end="6">no</span>"#, r#"<span begin="4" end="5">(oh</span> <span begin="5" end="6">no)</span>"#, r#"<span begin="4" end="6">oh no</span>"#] {
+            assert_eq!(p(bg), ("Paper boats".to_string(), vec!["oh no".to_string()]), "{bg}");
+        }
+        assert_eq!(p("").1.len(), 0);
     }
 
     #[test]

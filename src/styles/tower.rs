@@ -82,6 +82,7 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
             turn: l(from.turn, to.turn),
         }
     };
+    let m = st.lively;
     let gone = move |t: f64| ease(t, words[cur].end + 2.2, 0.6);
 
     for (n, (b, text)) in bricks.iter().zip(&texts).enumerate() {
@@ -97,20 +98,20 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
             let k = (unit * c.zoom) as f32;
             // Along the wall, away from the corner; a small gap keeps the edge clean.
             let along = if sside > 0.0 { g.x + x } else { adv - (g.x + x) } * k + v.h * 0.012;
-            let slam = if fresh { em * 0.9 * (-(t - start).max(0.0) as f32 * 15.0).exp() } else { 0.0 };
+            let slam = if fresh { em * 0.9 * m.min(1.3) * (-(t - start).max(0.0) as f32 * 15.0).exp() } else { 0.0 };
             let y = ((sy - c.y) * c.zoom) as f32 + (y - mid) * k + slam;
             let turned = (c.turn * sside + 1.0) * 0.5;
             let a = EDGE_ON + (FACING - EDGE_ON) * turned;
             let deep = along * a.sin() * 1.25 + (-y).max(0.0) * 0.32;
             let x = c.corner + sside * along * a.cos();
-            let drift = 0.012 * ((t * 0.5).sin() as f32);
+            let drift = 0.012 * m * ((t * 0.5).sin() as f32);
             let r = -0.045 * c.turn + drift;
             [x * r.cos() - y * r.sin(), x * r.sin() + y * r.cos() + v.h * 0.13 - v.h * 0.4 * gone(t), deep]
         };
         let alpha = if fresh { smooth(0.0, 0.08, (t - start) as f32) } else { smooth(v.h * 0.012, v.h * 0.035, shown) };
         let old = ((last - n) as f32 * 0.09).min(0.45);
         let flash = if fresh { (-(t - start) as f32 * 5.0).exp() * 0.7 } else { 0.0 };
-        let col = mix4(mix4(pal.lead, pal.flow[2], old), [1.0; 4], flash);
+        let col = mix4(mix4(pal.lead, pal.flow[2], old), pal.spark, flash);
         for c in st.slices(&s, &words[first + n], Face::Serif, true) {
             let q = quad(&v, &s, &c.g, t, 0.0, alpha * (1.0 - gone(t)) * c.strength(t, 0.12), (col, col), &|t, x, y| at(t, x, y, c.g));
             st.out.extend(q);

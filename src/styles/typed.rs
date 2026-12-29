@@ -60,7 +60,7 @@ fn line(st: &mut Stage, l: &Line, end: f64, k: u32, plan: u32) {
     // Break into rows, making the text smaller if there are too many.
     let ring = has(Doodle::Ring);
     let max_w = v.w * if ring { 0.58 } else { 0.74 };
-    let mut em = v.h * if ring { 0.125 } else { 0.155 };
+    let mut em = v.h * st.size * if ring { 0.125 } else { 0.155 };
     let mut rows: Vec<Vec<Placed>>;
     loop {
         rows = vec![vec![]];
@@ -75,7 +75,7 @@ fn line(st: &mut Stage, l: &Line, end: f64, k: u32, plan: u32) {
             x += n + em * 0.30;
         }
         let widest = rows.iter().map(|r| r.last().map_or(0.0, |p| p.x + p.w)).fold(0.0, f32::max);
-        if (rows.len() <= if ring { 2 } else { 3 } && widest <= max_w) || em < v.h * 0.05 {
+        if (rows.len() <= if ring { 2 } else { 3 } && widest <= max_w) || em < v.h * 0.05 * st.size {
             break;
         }
         em *= 0.88;

@@ -29,6 +29,7 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
     let (v, t, pal) = (st.v, st.t, st.pal);
     let cur = words.partition_point(|w| w.start - LEAD <= t);
     // The queue can hang above or below, and words leave in different directions.
+    let m = st.lively;
     let hang = if rnd(seed, 1) < 0.6 { 1.0 } else { -1.0f32 };
     // Far words first, so nearer ones are drawn over them.
     for i in (cur.saturating_sub(3)..(cur + 5).min(words.len())).rev() {
@@ -43,7 +44,7 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
         let way = (rnd(seed ^ i as u32, 3) * 3.0) as u32;
         let at = move |t: f64| -> Pose {
             let k = queue_slot(words, i, t);
-            let sway = (t * 0.45).sin() as f32;
+            let sway = (t * 0.45).sin() as f32 * m;
             let p = if k >= 0.0 {
                 let z = 1.0 / (1.0 + 2.0 * k + 0.25 * k * k);
                 let x = side * 0.095 * (1.0 - z) * (1.0 - 0.18 * k);
@@ -67,6 +68,6 @@ pub fn draw(st: &mut Stage, words: &[Word], seed: u32) {
         let col = mix4(pal.far, pal.near, near);
         let soft = if k < 0.0 { -k * 3.5 } else { 0.0 };
         let cut = st.slices(&s, w, Face::Sans, false);
-        st.sung(&s, &cut, 1.0 - 0.62 * near, Look { alpha: alpha * soon, soft, col: (col, mix4(col, [1.0; 4], 0.18 * near)) }, &at);
+        st.sung(&s, &cut, 1.0 - 0.62 * near, Look { alpha: alpha * soon, soft, col: (col, mix4(col, pal.spark, 0.18 * near)) }, &at);
     }
 }

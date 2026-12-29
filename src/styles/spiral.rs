@@ -8,8 +8,8 @@ use crate::styles::LEAD;
 pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
     let (v, t, pal) = (st.v, st.t, st.pal);
     let radius = v.h * 0.62;
-    let em = v.h * 0.21;
-    let climb = v.h * 0.40; // per full turn
+    let em = v.h * 0.21 * st.size;
+    let climb = v.h * 0.40 * st.size.max(1.0); // per full turn
     let way = if rnd(seed, 1) < 0.65 { 1.0 } else { -1.0f32 };
 
     // Place every word along the ribbon.
@@ -24,7 +24,7 @@ pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
     let mut x = 0.0;
     for l in lines {
         for w in &l.words {
-            let em = st.fit(&w.text, Face::Sans, radius * 1.9, em);
+            let em = st.fit_in(&w.text, Face::Sans, radius * 1.9, em);
             let width = st.sp.measure(&w.text, Face::Sans) * em;
             beads.push(Bead { text: &w.text, start: w.start, em, x: x + width * 0.5, w: width });
             x += width + em * 0.34;
@@ -46,6 +46,7 @@ pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
         from + (to - from) * ease(t, at, (gap * 0.95).clamp(0.12, 0.5))
     };
     let here = front(t);
+    let m = st.lively;
     let out = ease(t, last_end + 2.2, 0.8);
 
     // Far side first, so the front is drawn on top.
@@ -71,7 +72,7 @@ pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
             let front = &front;
             let at = move |t: f64| -> Pose {
                 let a = (along - front(t)) / radius;
-                let pop = if current { 0.10 * ring(t - b.start + LEAD, 8.0).max(0.0) } else { 0.0 };
+                let pop = if current { 0.10 * m * ring(t - b.start + LEAD, 8.0).max(0.0) } else { 0.0 };
                 let p = pose(radius * 1.12 * a.sin(), way * climb * a / std::f32::consts::TAU).scale(1.0 + pop);
                 let r = 0.10 * way;
                 let (x, y) = (p.x * r.cos() - p.y * r.sin(), p.x * r.sin() + p.y * r.cos());

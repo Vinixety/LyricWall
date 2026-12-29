@@ -45,7 +45,7 @@ pub fn draw(st: &mut Stage, lines: &[Line], seed: u32) {
     // In the middle of a whip everything is a blur, and that is where pages change.
     let i = (1..lines.len()).take_while(|&i| arrive(lines, i) - WHIP * 0.5 <= t).last().unwrap_or(0);
     let v = st.v;
-    let em = (v.h * 0.098).min(v.w * 0.088);
+    let em = (v.h * 0.098).min(v.w * 0.088) * st.size;
     let pitch = em * 1.44;
     let bold = em * 0.93;
     let space = em * 0.27;

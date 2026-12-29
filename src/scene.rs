@@ -73,16 +73,23 @@ pub struct Palette {
     pub pen: Rgba,
     /// Three colours that glow on black: strong, almost white, and another one.
     pub trio: [Rgba; 3],
+    /// A strong block and the text on it.
+    pub mark: [Rgba; 2],
+    /// Fresh words flash up in this colour.
+    pub spark: Rgba,
+    /// The middle of the screen when the colours only glow at the edges.
+    pub deep: Rgba,
+    /// 1 = the user chose the background, so every look stands on it. 0 = the looks have
+    /// backgrounds of their own in the cover's colours.
+    pub own: f32,
+    /// 1 = the chosen background is a light one.
+    pub day: f32,
     /// Moving background colours: dark, main, bright, and two others from the cover.
     pub flow: [Rgba; 5],
     pub light: [Rgba; 5],
 }
 
 impl Palette {
-    /// Songs with a grey cover keep even their "light" pages dark.
-    pub fn night(&self) -> bool {
-        self.light[0][1] < 0.5
-    }
     pub fn mix(&self, o: &Palette, t: f32) -> Palette {
         let m = |a: Rgba, b: Rgba| mix4(a, b, t);
         Palette {
@@ -98,6 +105,11 @@ impl Palette {
             pen: m(self.pen, o.pen),
             loud: std::array::from_fn(|i| m(self.loud[i], o.loud[i])),
             trio: std::array::from_fn(|i| m(self.trio[i], o.trio[i])),
+            mark: std::array::from_fn(|i| m(self.mark[i], o.mark[i])),
+            spark: m(self.spark, o.spark),
+            deep: m(self.deep, o.deep),
+            own: self.own + (o.own - self.own) * t,
+            day: self.day + (o.day - self.day) * t,
             flow: std::array::from_fn(|i| m(self.flow[i], o.flow[i])),
             light: std::array::from_fn(|i| m(self.light[i], o.light[i])),
         }
@@ -317,7 +329,7 @@ impl Pose {
     pub fn roll(self, a: f32) -> Pose {
         Pose { roll: self.roll + a, ..self }
     }
-    fn point(&self, x: f32, y: f32) -> [f32; 3] {
+    pub(crate) fn point(&self, x: f32, y: f32) -> [f32; 3] {
         let (x, y) = (x * self.sx - y * self.sy * self.skew, y * self.sy);
         let (s, c) = self.roll.sin_cos();
         let (x, y) = (x * c - y * s, x * s + y * c);
@@ -356,12 +368,27 @@ pub struct Stage<'a> {
     pub sp: &'a mut dyn Sprites,
     /// What the music sounds like at this moment.
     pub sound: Sound,
+    /// How large the lyrics are and how lively they move; 1 = as usual.
+    pub size: f32,
+    pub lively: f32,
     pub out: Vec<Quad>,
 }
 
 impl Stage<'_> {
-    /// Text height that fits `text` into `w` by `h` pixels.
+    /// Text height for `text` that would usually fit into `w` by `h` pixels. Larger or
+    /// smaller if the user wants that, but never larger than the screen.
     pub fn fit(&mut self, text: &str, face: Face, w: f32, h: f32) -> f32 {
+        let k = self.size;
+        let (w, h) = if k > 1.0 {
+            ((w * (0.5 + 0.5 * k)).min((self.v.w * 0.94).max(w)), (h * k).min((self.v.h * 0.80).max(h)))
+        } else {
+            (w * k, h * k)
+        };
+        self.fit_in(text, face, w, h)
+    }
+
+    /// Text height that fits `text` into `w` by `h` pixels.
+    pub fn fit_in(&mut self, text: &str, face: Face, w: f32, h: f32) -> f32 {
         (w / self.sp.measure(text, face).max(0.2)).min(h).max(10.0)
     }
 

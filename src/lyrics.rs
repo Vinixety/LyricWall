@@ -447,7 +447,8 @@ pub fn with_title(song: Option<&Song>, title: &str, artist: &str, duration: f64)
     let parts = |w: &str| if w.chars().all(odd) { vec![w.to_string()] } else { tokens(w) };
     let tidy = |t: String| Line { words: plain(&t).split(' ').flat_map(parts).filter(|t| !t.is_empty()).map(|text| Word { text, start: 0.0, end: 0.0, more: vec![] }).collect() }.text();
     s.title = [simple_title(title), first_artist(artist)].into_iter().map(tidy).filter(|t| !t.is_empty()).collect();
-    s.breaks = breaks(&s.lines, duration, if s.credit.is_some() { 1.5 } else { 3.0 });
+    // Ad-libs alone do not end a break, they are shown at the side.
+    s.breaks = breaks(&crate::adlibs::apart(&s).main, duration, if s.credit.is_some() { 1.5 } else { 3.0 });
     if let (Some(c), 2) = (&s.credit, s.title.len()) {
         s.title.push(c.text());
     }

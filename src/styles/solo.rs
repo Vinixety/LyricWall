@@ -210,7 +210,7 @@ fn space(st: &mut Stage, show: f32, seed: u32) {
 /// Cuts a title into up to three rows so that it can be as large as possible.
 fn rows(st: &mut Stage, text: &str, w: f32, h: f32) -> (Vec<String>, f32) {
     let words: Vec<&str> = text.split(' ').collect();
-    let mut best = (vec![text.to_string()], st.fit(text, Face::Sans, w, h));
+    let mut best = (vec![text.to_string()], st.fit_in(text, Face::Sans, w, h));
     for n in 2..=words.len().min(3) {
         // The narrowest width that gives n rows.
         let all = st.sp.measure(text, Face::Sans);
@@ -245,7 +245,7 @@ fn name(st: &mut Stage, title: &[String], from: f64, until: f64, seed: u32) {
     let (lines, em) = rows(st, big, v.w * 0.84, v.h * 0.44);
     let pitch = em * 0.98;
     let artist = title.get(1);
-    let small = artist.map_or(0.0, |a| st.fit(a, Face::Sans, v.w * 0.60, (em * 0.34).clamp(v.h * 0.045, v.h * 0.085)));
+    let small = artist.map_or(0.0, |a| st.fit_in(a, Face::Sans, v.w * 0.60, (em * 0.34).clamp(v.h * 0.045, v.h * 0.085)));
     let block = lines.len() as f32 * pitch + small * 1.7;
     let top = -block * 0.5;
     let lean = 0.05 * (rnd(seed, 21) - 0.5);
@@ -287,7 +287,7 @@ fn name(st: &mut Stage, title: &[String], from: f64, until: f64, seed: u32) {
     }
     // Who made the lyrics.
     if let Some(c) = title.get(2) {
-        let em = st.fit(c, Face::Sans, v.w * 0.60, v.h * 0.022);
+        let em = st.fit_in(c, Face::Sans, v.w * 0.60, v.h * 0.022);
         row(st, c, em, v.h * 0.40, (pal.lead, pal.lead), 0.012, 8);
     }
 }

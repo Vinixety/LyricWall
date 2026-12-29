@@ -114,14 +114,15 @@ pub fn draw(st: &mut Stage, cards: &[Card], seed: u32) {
     }
     let text = c.word.text.as_str();
     let look = ink(word).alpha(gone);
-    let lean = 0.07 * (rnd(k, 2) - 0.5);
+    let m = st.lively;
+    let lean = 0.07 * m * (rnd(k, 2) - 0.5);
     let up = rnd(k, 3) < 0.35;
     // Some words are pulled off the page just before the next one.
     let exit = move |t: f64, p: Pose| -> Pose {
         let e = if up { smooth(-0.10, 0.02, age(t, end)) } else { 0.0 };
         Pose { y: p.y - v.h * 0.95 * e * e, ..p }
     };
-    let beat = move |t: f64| (-(t - start).max(0.0) as f32 * 15.0).exp();
+    let beat = move |t: f64| m * (-(t - start).max(0.0) as f32 * 15.0).exp();
     let creep = move |t: f64| 1.0 + 0.020 * age(t, start).clamp(0.0, 4.0);
 
     match c.trick {

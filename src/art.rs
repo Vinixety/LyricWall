@@ -38,17 +38,17 @@ pub fn unframe(img: Image) -> Image {
 /// Perceptual lightness, chroma and hue (OKLCH), so "same colour but lighter"
 /// actually looks like that.
 #[derive(Clone, Copy, Debug)]
-struct Lch {
-    l: f32,
-    c: f32,
-    h: f32,
+pub(crate) struct Lch {
+    pub l: f32,
+    pub c: f32,
+    pub h: f32,
 }
 
 fn to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-fn to_lab(r: f32, g: f32, b: f32) -> [f32; 3] {
+pub(crate) fn to_lab(r: f32, g: f32, b: f32) -> [f32; 3] {
     let (r, g, b) = (to_linear(r), to_linear(g), to_linear(b));
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
@@ -60,11 +60,11 @@ fn to_lab(r: f32, g: f32, b: f32) -> [f32; 3] {
     ]
 }
 
-fn lch(lab: [f32; 3]) -> Lch {
+pub(crate) fn lch(lab: [f32; 3]) -> Lch {
     Lch { l: lab[0], c: lab[1].hypot(lab[2]), h: lab[2].atan2(lab[1]) }
 }
 
-fn rgb(x: Lch) -> Rgba {
+pub(crate) fn rgb(x: Lch) -> Rgba {
     // Reduce saturation until the colour exists on a normal monitor.
     let mut c = x.c;
     loop {
@@ -239,9 +239,34 @@ pub fn palette(img: &Image, seed: u32) -> Palette {
         pen,
         loud: [tone(page, 0.87, 0.17, 0.24), ink, tone(page, 0.94, 0.09, 0.14)],
         trio: [tone(main, 0.74, 0.16, 0.24), tone(main, 0.94, 0.025, 0.04), rgb(Lch { l: 0.80, c: 0.13, h: bright })],
+        mark: [pen, ink],
+        spark: [1.0; 4],
+        deep: flow[0].map(|v| v * 0.10),
+        own: 0.0,
+        day: 0.0,
         flow,
         light,
     }
+}
+
+/// How well two colours can be told apart: from 1 to 21, text needs about 3 or more.
+pub(crate) fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let luma = |c: Rgba| 0.2126 * to_linear(c[0]) + 0.7152 * to_linear(c[1]) + 0.0722 * to_linear(c[2]);
+    let (x, y) = (luma(a) + 0.05, luma(b) + 0.05);
+    x.max(y) / x.min(y)
+}
+
+/// A second colour that goes well with this one. Different songs get different ones.
+pub fn matching(c: Rgba, seed: u32) -> Rgba {
+    let x = lch(to_lab(c[0], c[1], c[2]));
+    if x.c < 0.03 {
+        // Anything goes with white, grey and black.
+        const ANY: [f32; 6] = [262.0, 305.0, 350.0, 25.0, 75.0, 195.0];
+        return rgb(Lch { l: 0.68, c: 0.17, h: ANY[seed as usize % ANY.len()].to_radians() });
+    }
+    let tone = |h: f32| rgb(Lch { l: 0.70, c: 0.16, h });
+    let turns: Vec<(f32, f32)> = WHEEL.iter().filter(|d| d.abs() > 30.0).map(|d| (*d, if d.abs() > 60.0 { 0.10 } else { 0.0 })).collect();
+    tone(choose(&partners(x.h, c, tone, &turns), 0.15, seed / 7))
 }
 
 // ---------------------------------------------------------------- colour theory
@@ -329,6 +354,11 @@ fn neon(h: f32) -> Palette {
         pen: c(0.47, 0.22, 0.0),
         loud: [c(0.23, 0.11 * base, 0.0), c(0.88, 0.17, 0.0), c(0.33, 0.16 * base, 0.0)],
         trio: [c(0.78, 0.21, 0.0), c(0.96, 0.03, 0.0), c(0.66, 0.15, 0.0)],
+        mark: [c(0.47, 0.22, 0.0), c(0.96, 0.03, 0.0)],
+        spark: [1.0; 4],
+        deep: c(0.16, 0.05 * base, 0.0).map(|v| v * 0.10),
+        own: 0.0,
+        day: 0.0,
         flow: [c(0.16, 0.05 * base, 0.0), c(0.24, 0.10 * base, 0.0), c(glow, 0.27, 0.0), c(glow - 0.07, 0.25, 0.0), c(0.34, 0.17, 14.0)],
         // "Light" pages stay dark for these songs, with glowing text on them.
         light: [c(0.19, 0.06 * base, 0.0), c(0.28, 0.12 * base, 0.0), c(0.42, 0.20, 0.0), c(0.36, 0.17, 0.0), c(0.23, 0.09, 14.0)],
@@ -365,14 +395,6 @@ mod tests {
     use super::*;
     fn flat(r: u8, g: u8, b: u8) -> Image {
         Image { w: 50, h: 50, px: [r, g, b, 255].repeat(2500) }
-    }
-    fn luma(c: Rgba) -> f32 {
-        let f = |v: f32| to_linear(v);
-        0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
-    }
-    fn contrast(a: Rgba, b: Rgba) -> f32 {
-        let (x, y) = (luma(a) + 0.05, luma(b) + 0.05);
-        x.max(y) / x.min(y)
     }
 
     #[test]

@@ -7,6 +7,7 @@ use crate::sound::Sound;
 use crate::still::Still;
 use crate::study::{self, Pages};
 use crate::styles::Plan;
+use crate::theme::Taste;
 use crate::text::{draw_shape, Bitmap, Fonts};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -44,6 +45,8 @@ struct BackCb {
     flow: [[f32; 4]; 5],
     more: [f32; 4],
     rim: [[f32; 4]; 2],
+    deep: [f32; 4],
+    top: [f32; 4],
 }
 
 #[repr(C)]
@@ -109,6 +112,8 @@ pub struct Moment<'a> {
     pub pages: &'a Pages,
     pub pos: f64,
     pub clock: f64,
+    /// The time, for colours that change.
+    pub now: f64,
     /// How far through the song, 0 to 1.
     pub through: f32,
     /// Angle of the record and how much it turned since the last frame.
@@ -116,6 +121,8 @@ pub struct Moment<'a> {
     /// Covers of this session: number of the current one, of the oldest one that is
     /// still kept, and how many seconds ago the current one arrived.
     pub cover: Option<(u32, u32, f64)>,
+    /// Show ad-libs, small below the other words.
+    pub adlibs: bool,
 }
 
 struct Cached {
@@ -439,7 +446,10 @@ pub struct Frame<'a> {
     pub pos: f64,
     /// Seconds since start, for the background (keeps moving between songs).
     pub clock: f64,
+    /// The time, for colours that change.
+    pub now: f64,
     pub sound: Sound,
+    pub taste: Taste,
 }
 
 impl Renderer {
@@ -573,6 +583,11 @@ impl Renderer {
         self.changed_at = clock;
     }
 
+    /// The colours that it has or is changing to.
+    pub fn palette(&self) -> Palette {
+        self.palette
+    }
+
     fn colours(&self, clock: f64) -> Palette {
         let t = ((clock - self.changed_at) / 1.6).clamp(0.0, 1.0) as f32;
         self.prev.mix(&self.palette, t * t * (3.0 - 2.0 * t))
@@ -623,23 +638,36 @@ impl Renderer {
     }
 
     pub fn draw(&mut self, s: &Surface, f: &Frame) {
-        let pal = self.colours(f.clock);
+        let pal = self.colours(f.now);
         let v = View { w: s.w as f32, h: s.h as f32 };
         self.store.until = Instant::now() + self.patience;
-        let mut st = Stage { v, t: f.pos, pal, sp: &mut self.store, sound: f.sound, out: Vec::new() };
+        let (size, lively) = (f.taste.text_size(), f.taste.lively());
+        let mut st = Stage { v, t: f.pos, pal, sp: &mut self.store, sound: f.sound, size, lively, out: Vec::new() };
         let back = f.plan.draw(&mut st);
+        // Lively: all of it jumps a little to the beat.
+        let jump = 1.0 + 0.028 * (lively - 1.0).max(0.0) * f.sound.beat;
+        st.out.iter_mut().flat_map(|q| &mut q.pos).for_each(|p| (p[0], p[1]) = (p[0] * jump, p[1] * jump));
+        if f.taste.adlibs {
+            f.plan.draw_asides(&mut st, &back);
+        }
         let quads = st.out;
         // Peek a moment ahead, so that big words are ready before they are needed. One
         // new texture per frame.
         self.peek = (self.peek + 1) % 4;
         self.store.budget = Some(1);
-        f.plan.draw(&mut Stage { v, t: f.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound: f.sound, out: Vec::new() });
+        let mut st = Stage { v, t: f.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound: f.sound, size, lively, out: Vec::new() };
+        let back = f.plan.draw(&mut st);
+        if f.taste.adlibs {
+            f.plan.draw_asides(&mut st, &back);
+        }
         self.store.budget = None;
         let cb = BackCb {
             misc: [(f.clock % 100_000.0) as f32, v.w / v.h, back.fade, back.light],
             flow: back.colours,
             more: [back.edge, back.shade, back.rim, f.sound.beat],
             rim: [pal.trio[0], pal.trio[2]],
+            deep: [back.deep[0], back.deep[1], back.deep[2], back.lift],
+            top: [back.top, 0.22 - 0.08 * pal.own - 0.17 * back.light + 0.03 * back.light * pal.own, 0.0, 0.0],
         };
         unsafe {
             let c = &self.ctx;
@@ -763,16 +791,16 @@ impl Renderer {
         let v = View { w: s.w as f32, h: s.h as f32 };
         let room = study::room(v);
         self.furnish(room.tall)?;
-        let pal = self.colours(m.clock);
+        let pal = self.colours(m.now);
         self.store.until = Instant::now() + self.patience;
-        let mut st = Stage { v, t: m.pos, pal, sp: &mut self.store, sound: Sound::default(), out: Vec::new() };
-        study::write(&mut st, m.pages);
+        let mut st = Stage { v, t: m.pos, pal, sp: &mut self.store, sound: Sound::default(), size: 1.0, lively: 1.0, out: Vec::new() };
+        study::write(&mut st, m.pages, m.adlibs);
         let quads = st.out;
         // Prepare the next words before they are needed.
         self.peek = (self.peek + 1) % 4;
         self.store.budget = Some(1);
         let sound = Sound::default();
-        study::write(&mut Stage { v, t: m.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound, out: Vec::new() }, m.pages);
+        study::write(&mut Stage { v, t: m.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound, size: 1.0, lively: 1.0, out: Vec::new() }, m.pages, m.adlibs);
         self.store.budget = None;
 
         let cut = if room.tall { &TALL } else { &WIDE };

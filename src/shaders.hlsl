@@ -146,6 +146,8 @@ cbuffer Back : register(b1)
     float4 bFlow[5];  // dark, main, bright, two other cover colours
     float4 bMore;     // glowing edges, darker towards the edges, line of light, how strong the music is
     float4 bRim[2];   // colours of the line of light
+    float4 bDeep;     // the middle if only the edges glow, and how strongly they do
+    float4 bTop;      // how bright the top of the fade is, how much darker the corners are
 };
 
 struct BackV
@@ -194,7 +196,7 @@ float4 ps_flow(BackV i) : SV_Target
     c = lerp(c, bFlow[2].rgb, saturate(a3 * 0.85));
     // The fade: dark above, glowing below, with a slow swell.
     float y = saturate(i.uv.y + 0.10 * sin(2.2 * p.x + t * 1.3) + 0.05 * sin(t * 1.9));
-    float3 f = lerp(bFlow[0].rgb * 0.72, bFlow[1].rgb, smoothstep(0.05, 0.75, y));
+    float3 f = lerp(bFlow[0].rgb * bTop.x, bFlow[1].rgb, smoothstep(0.05, 0.75, y));
     f = lerp(f, bFlow[3].rgb, smoothstep(0.55, 1.15, y) * 0.8);
     c = lerp(c, f, bMisc.z);
     if (bMore.x > 0.0)
@@ -206,7 +208,7 @@ float4 ps_flow(BackV i) : SV_Target
         float2 g = saturate(1.0 - e / (0.16 + 0.22 * swell));
         g *= g;
         float edge = 1.0 - (1.0 - g.x) * (1.0 - g.y);
-        c = lerp(c, lerp(bFlow[0].rgb * 0.10, c * 1.15, edge * swell), bMore.x);
+        c = lerp(c, lerp(bDeep.rgb, c * bDeep.w, edge * swell), bMore.x);
     }
     return float4(c, 1);
 }
@@ -221,7 +223,7 @@ float4 ps_up(BackV i) : SV_Target
 {
     float3 c = tex0.SampleLevel(samp, i.uv, 0).rgb;
     float2 d = i.uv - 0.5;
-    c *= 1.0 - lerp(0.22, 0.05, bMisc.w) * dot(d, d);
+    c *= 1.0 - bTop.y * dot(d, d);
     c *= 1.0 - bMore.y * 0.62 * smoothstep(0.24, 0.86, length(d * float2(0.95, 1.10) + float2(0.0, 0.07)));
     if (bMore.z > 0.0)
     {
@@ -234,7 +236,9 @@ float4 ps_up(BackV i) : SV_Target
         float x = (away - 0.0085) / thick;
         float beam = exp(-x * x) + 0.30 * exp(-max(away - 0.006, 0.0) / (0.016 + 0.02 * gap)) + 0.10 * exp(-away / 0.075);
         float3 hue = lerp(bRim[0].rgb, bRim[1].rgb, 0.5 + 0.5 * sin(turn * 12.566 + t * 0.5));
-        c += hue * hue * beam * gap * bMore.z * (0.85 + 0.4 * bMore.w);
+        float k = beam * gap * bMore.z * (0.85 + 0.4 * bMore.w);
+        // On a light background it is a line of colour instead of light.
+        c = lerp(c + hue * hue * k, lerp(c, hue, saturate(k * 0.9)), bMisc.w);
     }
     c += noise(i.pos.xy + frac(bMisc.x * 7.13) * 64.0) * 0.014;   // hides banding
     return float4(c, 1);

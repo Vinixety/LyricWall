@@ -108,7 +108,8 @@ fn sky(st: &mut Stage, Sky { words, strong }: &Sky, end: f64, seed: u32) {
     let at = places(words.len(), v, seed);
     let gone = smooth(0.0, 0.38, age(t, end));
     // The whole sky drifts a little, and floats away at the end.
-    let turn = 0.05 * (rnd(seed, 3) - 0.5);
+    let m = st.lively;
+    let turn = 0.05 * (rnd(seed, 3) - 0.5) * m;
     let view = move |t: f64, p: [f32; 2]| -> [f32; 2] {
         let a = age(t, begin);
         let e = smooth(0.0, 0.38, age(t, end));
@@ -139,7 +140,7 @@ fn sky(st: &mut Stage, Sky { words, strong }: &Sky, end: f64, seed: u32) {
         if let (Some(s), true) = (&star, t > land) {
             let size = if strong { 1.0 } else { 0.62 };
             let pop = move |t: f64| (1.0 - ring(t - land, 9.0)).max(0.0);
-            let twinkle = move |t: f64| 1.0 + 0.14 * (t * 2.3 + i as f64 * 1.9).sin() as f32;
+            let twinkle = move |t: f64| 1.0 + 0.14 * m * (t * 2.3 + i as f64 * 1.9).sin() as f32;
             let place = move |t: f64| {
                 let [x, y] = view(t, p);
                 pose(x, y).scale(size * pop(t) * twinkle(t))
@@ -149,7 +150,7 @@ fn sky(st: &mut Stage, Sky { words, strong }: &Sky, end: f64, seed: u32) {
         }
 
         // The word: big (or at least readable), then a small label beside its star.
-        let label = unit * 0.034;
+        let label = unit * 0.034 * st.size;
         let full = if strong { st.fit(&w.text, Face::Sans, v.w * 0.42, unit * 0.150) } else { st.fit(&w.text, Face::Sans, v.w * 0.30, unit * 0.066) };
         let rest = if strong { label * 1.45 } else { label };
         let Some(s) = st.sp.sprite(&w.text, Face::Sans, full as u32, false) else { continue };

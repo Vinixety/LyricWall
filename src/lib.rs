@@ -1,3 +1,4 @@
+pub mod adlibs;
 pub mod art;
 pub mod clock;
 pub mod ears;
@@ -15,6 +16,7 @@ pub mod sounds;
 pub mod study;
 pub mod styles;
 pub mod tap;
+pub mod theme;
 pub mod timing;
 pub mod ttf;
 pub mod unison;

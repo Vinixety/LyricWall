@@ -4,6 +4,7 @@ use crate::scene::Palette;
 use crate::clock::Clock;
 use crate::lyrics::Song;
 use crate::styles::Show;
+use crate::theme::Taste;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,11 +25,15 @@ pub struct Prefs {
     pub update: bool,
     /// Give learned word times to LRCLIB, for everybody.
     pub share: bool,
+    /// Freeze the wallpaper while an app fills the screen.
+    pub pause: bool,
+    /// Colours, size and movement.
+    pub taste: Taste,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { show: Show::All, offset: 0.0, guess: true, start_set: false, hear: true, study: false, update: true, share: true }
+        Prefs { show: Show::All, offset: 0.0, guess: true, start_set: false, hear: true, study: false, update: true, share: true, pause: true, taste: Taste::default() }
     }
 }
 

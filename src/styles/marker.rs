@@ -10,7 +10,7 @@ pub fn draw(st: &mut Stage, words: &[Word], _seed: u32) {
     let n = words.partition_point(|w| w.start - LEAD <= t);
     let Some(i) = n.checked_sub(1) else { return };
     let from = words[i].start - LEAD;
-    let unit = v.h.min(v.w * 0.74);
+    let unit = v.h.min(v.w * 0.74) * st.size;
 
     // The whole paragraph, a row at a time.
     let mut rows: Vec<String> = vec![String::new()];
@@ -38,7 +38,7 @@ pub fn draw(st: &mut Stage, words: &[Word], _seed: u32) {
         if alpha < 0.01 {
             continue;
         }
-        let em = st.fit(text, Face::Sans, wide, small);
+        let em = st.fit_in(text, Face::Sans, wide, small);
         let Some(sp) = st.sp.sprite(text, Face::Sans, em as u32, false) else { continue };
         let half = sp.advance * 0.5;
         let at = move |t: f64| {
@@ -50,27 +50,27 @@ pub fn draw(st: &mut Stage, words: &[Word], _seed: u32) {
 
     // The box, with the words around it.
     let size = |st: &mut Stage, w: &Word| -> (f32, f32) {
-        let em = st.fit(&w.text, Face::Sans, v.w * 0.50, unit * 0.150);
+        let em = st.fit_in(&w.text, Face::Sans, v.w * 0.50, unit * 0.150);
         (em, st.sp.measure(&w.text, Face::Sans) * em + em * 0.36)
     };
     let (em, w1) = size(st, &words[i]);
     let w0 = if i > 0 { size(st, &words[i - 1]).1 } else { w1 * 0.3 };
     let grow = move |t: f64| w0 + (w1 - w0) * ease(t, from, 0.16);
-    let kick = move |t: f64| 1.0 + 0.10 * (-(t - from).max(0.0) as f32 * 13.0).exp();
+    let m = st.lively;
+    let kick = move |t: f64| 1.0 + 0.10 * m * (-(t - from).max(0.0) as f32 * 13.0).exp();
     let little = unit * 0.056;
     for (k, side) in [(i.checked_sub(1), -1.0f32), (Some(i + 1), 1.0)] {
         let Some(w) = k.and_then(|k| words.get(k)) else { continue };
-        let em = st.fit(&w.text, Face::Sans, v.w * 0.22, little);
+        let em = st.fit_in(&w.text, Face::Sans, v.w * 0.22, little);
         let Some(s) = st.sp.sprite(&w.text, Face::Sans, em as u32, false) else { continue };
         let half = s.advance * 0.5;
         let at = move |t: f64| pose(side * (grow(t) * 0.5 + unit * 0.022 + half) + unit * 0.12 * (1.0 - ease(t, from, 0.24)), em * 0.02);
         st.letter(&s, 0, ink(pal.ink).alpha(smooth(0.0, 0.14, age(t, from))), &at);
     }
     let bw = grow(t);
-    st.block(Fill::Solid, bw, em * 1.10, ink(pal.pen), &move |t| pose(0.0, 0.0).scale(kick(t)));
+    st.block(Fill::Solid, bw, em * 1.10, ink(pal.mark[0]), &move |t| pose(0.0, 0.0).scale(kick(t)));
     if let Some(s) = st.sp.sprite(&words[i].text, Face::Sans, em as u32, false) {
-        let col = mix4(pal.ink, pal.ink2, if pal.night() { 0.0 } else { 0.25 });
         let cut = st.slices(&s, &words[i], Face::Sans, false);
-        st.sung(&s, &cut, 0.22, ink(col).alpha(smooth(0.0, 0.05, age(t, from))), &move |t| pose(0.0, 0.0).scale(kick(t)));
+        st.sung(&s, &cut, 0.22, ink(pal.mark[1]).alpha(smooth(0.0, 0.05, age(t, from))), &move |t| pose(0.0, 0.0).scale(kick(t)));
     }
 }

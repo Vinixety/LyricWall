@@ -171,7 +171,8 @@ fn card(st: &mut Stage, c: &Card, seed: u32) {
     let half = c.page.edge.abs() < 0.5;
     let end = c.end;
     let gone = if tumbles { 1.0 - smooth(0.10, 0.45, after as f32) } else { 1.0 - smooth(0.0, 0.18, after as f32) };
-    let lean = (rnd(seed, 2) - 0.5) * 0.10;
+    let m = st.lively;
+    let lean = (rnd(seed, 2) - 0.5) * 0.10 * m;
     // Adds the exit to a letter's position.
     let exit = move |t: f64, p: Pose, salt: u32| -> Pose {
         let a = (t - end).max(0.0) as f32;
@@ -215,7 +216,7 @@ fn card(st: &mut Stage, c: &Card, seed: u32) {
                     let at = |t: f64| -> Pose {
                         let a = (t - b).max(0.0);
                         let p = if hop {
-                            let wave = (t * 7.0 - i as f64 * 0.9).sin().max(0.0) as f32 * 0.13;
+                            let wave = (t * 7.0 - i as f64 * 0.9).sin().max(0.0) as f32 * 0.13 * m;
                             let r = 0.5 * ring(a, 10.0) * if i % 2 == 0 { 1.0 } else { -1.0 };
                             pose(left(t) + mx, shift - em * wave + em * 1.2 * ring(a, 11.0)).roll(r)
                         } else {
@@ -250,7 +251,7 @@ fn card(st: &mut Stage, c: &Card, seed: u32) {
             // Measure letter by letter, since every one has its own size.
             let wide: Vec<f32> = w.text.chars().map(|c| st.sp.measure(&c.to_string(), Face::Serif)).collect();
             let total: f32 = wide.iter().enumerate().map(|(i, a)| a * size(i)).sum();
-            let em = (v.w * 0.80 / total.max(0.3)).min(v.h * if half { 0.42 } else { 0.70 });
+            let em = (v.w * 0.80 / total.max(0.3)).min(v.h * if half { 0.42 } else { 0.70 }) * st.size.min(1.08);
             let Some(s) = st.text(&w.text, Face::Serif, em) else { return };
             let n = s.glyphs.len();
             let mut x = -total * em * 0.5;
@@ -336,8 +337,8 @@ fn card(st: &mut Stage, c: &Card, seed: u32) {
             let rows: [String; 2] = [chars[..cut].iter().collect(), chars[cut..].iter().collect()];
             // Letters such as g and y need room below.
             let tail = rows[1].contains(['g', 'j', 'p', 'q', 'y', 'р', 'у', 'ц', 'щ']);
-            let tall = v.h * if tail { 0.52 } else { 0.57 };
-            let em = st.fit(&rows[0], Face::Serif, v.w * 0.90, tall).min(st.fit(&rows[1], Face::Serif, v.w * 0.90, tall));
+            let tall = v.h * st.size.min(1.0) * if tail { 0.52 } else { 0.57 };
+            let em = st.fit_in(&rows[0], Face::Serif, v.w * 0.90, tall).min(st.fit_in(&rows[1], Face::Serif, v.w * 0.90, tall));
             for (r, text) in rows.iter().enumerate() {
                 let Some(s) = st.text(text, Face::Serif, em) else { continue };
                 let n = s.glyphs.len();
