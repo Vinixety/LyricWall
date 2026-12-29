@@ -33,6 +33,8 @@ pub struct Card {
     pub end: f64,
     /// Page and text swap their colours.
     pub swap: bool,
+    /// So many letters are added when it is stretched.
+    more: usize,
 }
 
 pub fn cards(lines: &[Line], seed: u32) -> Vec<Card> {
@@ -64,7 +66,7 @@ pub fn cards(lines: &[Line], seed: u32) -> Vec<Card> {
             swapped = start;
             swap = !swap;
         }
-        out.push(Card { word: w.clone(), trick, start, end, swap });
+        out.push(Card { word: w.clone(), trick, start, end, swap, more: (((end - start) / 0.13) as usize).clamp(3, 6) });
     }
     out
 }
@@ -153,7 +155,7 @@ pub fn draw(st: &mut Stage, cards: &[Card], seed: u32) {
             }
         }
         Trick::Stretch => {
-            let more = (((end - start) / 0.13) as usize).clamp(3, 6);
+            let more = c.more;
             let Some((long, extra)) = stretch(text, more) else { return };
             let em = st.fit(&long, Face::Sans, v.w * 0.86, v.h * 0.60);
             let Some(s) = st.sp.sprite(&long, Face::Sans, em as u32, true) else { return };

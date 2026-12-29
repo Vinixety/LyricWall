@@ -17,6 +17,7 @@ pub mod wall;
 
 use crate::lyrics::{is_cjk, Break, Line, Song, Word};
 use crate::scene::*;
+use crate::timing::{Kind, Timing};
 
 const FILLER: &[&str] = &[
     "a", "an", "the", "and", "but", "or", "so", "if", "of", "to", "in", "on", "at", "by", "for", "from", "with",
@@ -89,8 +90,50 @@ enum Data {
     Lines(Vec<Line>),
     Loud(Vec<loud::Card>),
     Screens(Vec<stack::Screen>),
-    Skies(Vec<Vec<Word>>),
+    Skies(Vec<stars::Sky>),
     Solo(solo::Solo),
+}
+
+type Visit<'a> = &'a mut dyn FnMut(&mut f64, Kind);
+
+impl Word {
+    fn times(&mut self, f: Visit) {
+        f(&mut self.start, Kind::Start);
+        self.more.iter_mut().for_each(|m| f(&mut m.1, Kind::Start));
+        f(&mut self.end, Kind::End);
+    }
+}
+
+impl Data {
+    /// Every moment in here, always in the same order.
+    fn times(&mut self, f: Visit) {
+        let both = |a: &mut f64, b: &mut f64, f: Visit| {
+            f(a, Kind::Start);
+            f(b, Kind::Start);
+        };
+        match self {
+            Data::Pop(s) => s.iter_mut().for_each(|s| {
+                both(&mut s.start, &mut s.end, f);
+                s.lead.iter_mut().chain([&mut s.big]).for_each(|w| w.times(f));
+            }),
+            Data::Words(w) => w.iter_mut().for_each(|w| w.times(f)),
+            Data::Cards(c) => c.iter_mut().for_each(|c| {
+                both(&mut c.start, &mut c.end, f);
+                c.words.iter_mut().for_each(|w| w.times(f));
+            }),
+            Data::Lines(l) => l.iter_mut().flat_map(|l| &mut l.words).for_each(|w| w.times(f)),
+            Data::Loud(c) => c.iter_mut().for_each(|c| {
+                both(&mut c.start, &mut c.end, f);
+                c.word.times(f);
+            }),
+            Data::Screens(s) => s.iter_mut().for_each(|s| {
+                both(&mut s.start, &mut s.end, f);
+                s.rows.iter_mut().flatten().for_each(|w| w.times(f));
+            }),
+            Data::Skies(s) => s.iter_mut().flat_map(|s| &mut s.words).for_each(|w| w.times(f)),
+            Data::Solo(s) => both(&mut s.start, &mut s.end, f),
+        }
+    }
 }
 
 pub struct Part {
@@ -99,11 +142,44 @@ pub struct Part {
     pub start: f64,
     seed: u32,
     data: Data,
+    /// The start and all moments in `data` as they were written.
+    written: (f64, Vec<f64>),
+}
+
+impl Part {
+    fn new(style: Option<Style>, start: f64, seed: u32, mut data: Data) -> Part {
+        let mut all = Vec::new();
+        data.times(&mut |t, _| all.push(*t));
+        Part { style, start, seed, data, written: (start, all) }
+    }
+
+    /// So long before a word something may begin that leads up to it.
+    fn early(&self) -> f64 {
+        match self.style {
+            Some(Style::Book) => 0.36,
+            Some(Style::Pop) => 0.21,
+            Some(Style::Loud) => 0.16,
+            Some(Style::Typed) => 0.13,
+            Some(Style::Playful) => 0.11,
+            _ => 0.07,
+        }
+    }
+
+    fn retime(&mut self, x: &Timing) {
+        let early = self.early();
+        let mut all = self.written.1.iter();
+        self.data.times(&mut |t, k| {
+            let w = *all.next().unwrap();
+            *t = if x.active() { x.at(w, k, early) } else { w };
+        });
+    }
 }
 
 /// The whole song, divided over styles.
 pub struct Plan {
     pub parts: Vec<Part>,
+    /// Not all moments are the written ones.
+    moved: bool,
 }
 
 /// How long one style gives way to the next.
@@ -154,20 +230,34 @@ impl Plan {
                 Style::Playful => Data::Cards(playful::cards(&l, seed)),
                 Style::Loud => Data::Loud(loud::cards(&l, seed)),
                 Style::Stack => Data::Screens(stack::screens(&l, 14, 3, seed)),
-                Style::Neon => Data::Screens(stack::screens(&l, 19, 2, u32::MAX)),
-                Style::Stars => Data::Skies(stars::skies(&l)),
+                Style::Neon => Data::Screens(neon::marked(stack::screens(&l, 19, 2, u32::MAX), seed)),
+                Style::Stars => Data::Skies(stars::skies(&l, seed)),
                 Style::Typed | Style::Spiral | Style::Book => Data::Lines(l),
             };
-            parts.push(Part { style: Some(style), start, seed, data });
+            parts.push(Part::new(Some(style), start, seed, data));
         }
         for (n, b) in song.breaks.iter().enumerate() {
             let data = Data::Solo(solo::Solo::new(b, &song.title, n + monitor, salt));
             // Nothing comes before the start of the song.
             let start = if b.start <= 0.0 { -1e6 } else { b.start };
-            parts.push(Part { style: None, start, seed: (rnd(seed, 5000 + n as u32) * 1e6) as u32, data });
+            parts.push(Part::new(None, start, (rnd(seed, 5000 + n as u32) * 1e6) as u32, data));
         }
         parts.sort_by(|a, b| a.start.total_cmp(&b.start));
-        Plan { parts }
+        Plan { parts, moved: false }
+    }
+
+    /// Moves everything to when the words are really sung, around the moment `t`.
+    pub fn follow(&mut self, x: &Timing, t: f64) {
+        if !x.active() && !self.moved {
+            return;
+        }
+        for p in &mut self.parts {
+            p.start = if x.active() { x.at(p.written.0, Kind::Start, p.early()) } else { p.written.0 };
+        }
+        let n = self.at(t);
+        let near = if x.active() { n.saturating_sub(3)..(n + 2).min(self.parts.len()) } else { 0..self.parts.len() };
+        self.parts[near].iter_mut().for_each(|p| p.retime(x));
+        self.moved = x.active();
     }
 
     fn at(&self, t: f64) -> usize {
@@ -459,6 +549,77 @@ mod tests {
     fn on_screen(q: &Quad) -> bool {
         let c = |k: usize| q.pos.iter().map(|p| p[k] / p[3]).sum::<f32>() / 4.0;
         c(0).abs() < 0.95 && c(1).abs() < 0.95
+    }
+
+    /// How far the text moves from one picture to the next. `None` = something came or went.
+    fn far(a: &[Quad], b: &[Quad]) -> Option<f32> {
+        let at = |q: &Quad, i: usize, k: usize| q.pos[i][k] / q.pos[i][3];
+        let one = |a: &Quad, b: &Quad| (0..4).map(|i| (at(a, i, 0) - at(b, i, 0)).abs().max((at(a, i, 1) - at(b, i, 1)).abs())).fold(0.0, f32::max);
+        let pairs = a.iter().zip(b).filter(|(a, b)| a.alpha > 0.1 && b.alpha > 0.1 && a.fill == Fill::Text && b.fill == Fill::Text && (a.size[0] - b.size[0]).abs() < 1.0);
+        (a.len() == b.len()).then(|| pairs.map(|(a, b)| one(a, b)).fold(0.0, f32::max))
+    }
+
+    /// The singer pauses for 1.6 s before every sixth word, and is half a second late.
+    /// While a word is awaited, nothing may jump.
+    fn wait(show: Show, seed: u32) {
+        let song = demo();
+        let words: Vec<f64> = song.lines.iter().flat_map(|l| &l.words).map(|w| w.start).collect();
+        let mut late = 0.5;
+        let sung: Vec<f64> = words.iter().enumerate().map(|(i, w)| { late += if i % 6 == 5 { 1.6 } else { 0.0 }; w + late }).collect();
+        let v = View { w: 2560.0, h: 1440.0 };
+        let mut p = Plan::new(&song, seed, show);
+        let mut x = Timing::new(&words, 0.0);
+        let (mut before, mut speed, mut n): (Option<Vec<Quad>>, f32, u32) = (None, 0.0, 0);
+        for i in 0..90 * 60 {
+            let t = i as f64 / 60.0;
+            x.step(t, 1.0 / 60.0, Some(sung.iter().filter(|s| **s - LEAD <= t).count()));
+            p.follow(&x, t);
+            assert!(p.parts.windows(2).all(|w| w[0].start <= w[1].start), "{show:?} {t}: out of order");
+            let shown = x.count();
+            // Long enough after the last word for everything to have settled.
+            let quiet = shown > 0 && shown < sung.len() && t - sung[shown - 1] > 1.0 && t < sung[shown] - LEAD && !p.solo(t) && !p.solo(t - 1.0);
+            if !quiet {
+                (before, speed) = (None, 0.0);
+                continue;
+            }
+            let (q, _) = frame(&p, t, v);
+            if let Some(b) = &before {
+                n += 1;
+                let most = far(&q, b).unwrap_or(0.0);
+                // Words fly past faster and faster, and the typewriter hops from letter to letter.
+                let fast = if p.parts[p.at(t).max(1) - 1].style == Some(Style::Typed) { 0.4 } else { 0.1 };
+                assert!(most < speed + fast, "{show:?} seed {seed} jumps by {most} at {t}");
+                speed = most;
+                assert!(q.len().abs_diff(b.len()) < 26, "{show:?} seed {seed} at {t}: {} pieces, then {}", b.len(), q.len());
+            }
+            before = Some(q);
+        }
+        assert!(n > 200, "{show:?}: {n}");
+    }
+
+    fn wait_all(from: usize) {
+        for (i, show) in Style::ALL.into_iter().map(Show::Only).chain([Show::All]).enumerate() {
+            if i % 4 == from {
+                [3, 8].iter().for_each(|seed| wait(show, *seed));
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_jumps_while_a_word_is_awaited_a() {
+        wait_all(0);
+    }
+    #[test]
+    fn nothing_jumps_while_a_word_is_awaited_b() {
+        wait_all(1);
+    }
+    #[test]
+    fn nothing_jumps_while_a_word_is_awaited_c() {
+        wait_all(2);
+    }
+    #[test]
+    fn nothing_jumps_while_a_word_is_awaited_d() {
+        wait_all(3);
     }
 
     #[test]

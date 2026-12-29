@@ -35,8 +35,12 @@ fn main() {
     it.next();
     let px = it.next().unwrap().chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
     let mut r = gfx::Renderer::new(art::palette(&art::Image { w: dims[0], h: dims[1], px }, seed)).unwrap();
+    // Pictures for looking at are complete; for measuring, everything is as in the program.
+    if a[6] != "-" {
+        r.patience = std::time::Duration::from_secs(10);
+    }
     let s = r.image_surface(w, h).unwrap();
-    let pages = lyricwall::study::pages(&song);
+    let pages = lyricwall::study::Pages::new(&song);
     if a[1] == "study" {
         unsafe {
             let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED);

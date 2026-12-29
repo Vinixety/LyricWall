@@ -36,11 +36,24 @@ fn key(sc: &Screen, seed: u32) -> Option<(usize, usize)> {
     best
 }
 
+/// Settles which word of every screen gets selected. There must be time for it.
+pub fn marked(mut screens: Vec<Screen>, seed: u32) -> Vec<Screen> {
+    for (i, sc) in screens.iter_mut().enumerate() {
+        let at = |w: &Word| (w.end + 0.05).min(sc.end - 0.5).max(w.start + 0.35);
+        sc.key = key(sc, own(seed, i)).filter(|(r, k)| at(&sc.rows[*r][*k]) + 0.4 <= sc.end);
+    }
+    screens
+}
+
+fn own(seed: u32, i: usize) -> u32 {
+    seed ^ (i as u32).rotate_left(13)
+}
+
 pub fn draw(st: &mut Stage, screens: &[Screen], seed: u32) {
     let n = screens.partition_point(|s| s.start <= st.t);
     for i in n.saturating_sub(2)..n {
         if st.t < screens[i].end + 0.25 {
-            screen(st, &screens[i], seed ^ (i as u32).rotate_left(13));
+            screen(st, &screens[i], own(seed, i));
         }
     }
 }
@@ -78,7 +91,6 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
     let end = sc.end;
     let begin: Vec<f64> = rows.iter().map(|r| r[0].start - LEAD).collect();
     let height = |t: f64| 1.0 + begin[1..].iter().map(|b| ease(t, *b, 0.3)).sum::<f32>();
-    let key = key(sc, seed);
     for (r, row) in rows.iter().enumerate() {
         if t < begin[r] {
             break;
@@ -104,7 +116,7 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
                 }
             }
             let Some(s) = st.text(&w.text, Face::Sans, em) else { continue };
-            let chosen = key == Some((r, i));
+            let chosen = sc.key == Some((r, i));
             // The selection runs backwards from the end of the word.
             let sel = if chosen { selection(w, sc, t) } else { 0.0 };
             let (pad, x1) = (em * 0.07, |t: f64| left(t, i) + wide[i].0 + wide[i].1);
@@ -140,6 +152,5 @@ fn screen(st: &mut Stage, sc: &Screen, seed: u32) {
 fn selection(w: &Word, sc: &Screen, t: f64) -> f32 {
     let from = (w.end + 0.05).min(sc.end - 0.5).max(w.start + 0.35);
     // Stepwise, a bit like a real hand.
-    let u = smooth(0.0, 0.30, age(t, from));
-    if from + 0.4 > sc.end { 0.0 } else { u }
+    smooth(0.0, 0.30, age(t, from))
 }

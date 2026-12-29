@@ -7,8 +7,41 @@ use crate::raster::Shape;
 use crate::scene::*;
 use std::f32::consts::TAU;
 
+/// Words that are on the screen together.
+pub struct Sky {
+    pub words: Vec<Word>,
+    /// These are written large.
+    strong: Vec<bool>,
+}
+
 /// Divides the words into skies.
-pub fn skies(lines: &[Line]) -> Vec<Vec<Word>> {
+pub fn skies(lines: &[Line], seed: u32) -> Vec<Sky> {
+    let skies = divide(lines);
+    let ends: Vec<f64> = (0..skies.len()).map(|i| end(&skies[i], skies.get(i + 1).map(|s| s.as_slice()))).collect();
+    let strong = |i: usize, words: &[Word]| {
+        let mut since = 3;
+        let mut strong = |(k, w): (usize, &Word)| {
+            let next = words.get(k + 1).map_or(f64::MAX, |n| n.start - EARLY);
+            let long = next.min(ends[i]) - (w.start - EARLY) > 0.42;
+            let s = w.text.chars().count() >= 4 && w.text.split(' ').any(|w| !filler(w)) && long && since >= 3 && rnd(own(seed, i), 60 + k as u32) < 0.75;
+            since = if s { 0 } else { since + 1 };
+            s
+        };
+        words.iter().enumerate().map(&mut strong).collect()
+    };
+    skies.into_iter().enumerate().map(|(i, words)| Sky { strong: strong(i, &words), words }).collect()
+}
+
+fn own(seed: u32, i: usize) -> u32 {
+    seed ^ (i as u32).rotate_left(17)
+}
+
+/// When a sky makes room for the next one.
+fn end(words: &[Word], next: Option<&[Word]>) -> f64 {
+    next.map_or(f64::MAX, |s| s[0].start - EARLY).min(words.last().unwrap().end + 3.0)
+}
+
+fn divide(lines: &[Line]) -> Vec<Vec<Word>> {
     const MOST: usize = 13;
     let mut out: Vec<Vec<Word>> = vec![vec![]];
     for l in lines {
@@ -57,17 +90,17 @@ fn places(n: usize, v: View, seed: u32) -> Vec<[f32; 2]> {
 
 const EARLY: f64 = super::LEAD;
 
-pub fn draw(st: &mut Stage, skies: &[Vec<Word>], seed: u32) {
-    let n = skies.partition_point(|s| s[0].start - EARLY <= st.t);
+pub fn draw(st: &mut Stage, skies: &[Sky], seed: u32) {
+    let n = skies.partition_point(|s| s.words[0].start - EARLY <= st.t);
     for i in n.saturating_sub(2)..n {
-        let end = skies.get(i + 1).map_or(f64::MAX, |s| s[0].start - EARLY).min(skies[i].last().unwrap().end + 3.0);
+        let end = end(&skies[i].words, skies.get(i + 1).map(|s| s.words.as_slice()));
         if st.t < end + 0.4 {
-            sky(st, &skies[i], end, seed ^ (i as u32).rotate_left(17));
+            sky(st, &skies[i], end, own(seed, i));
         }
     }
 }
 
-fn sky(st: &mut Stage, words: &[Word], end: f64, seed: u32) {
+fn sky(st: &mut Stage, Sky { words, strong }: &Sky, end: f64, seed: u32) {
     let (v, t) = (st.v, st.t);
     let unit = v.h.min(v.w * 0.8);
     let [hot, pale, _] = st.pal.trio;
@@ -96,13 +129,10 @@ fn sky(st: &mut Stage, words: &[Word], end: f64, seed: u32) {
         let col = mix4(mix4(hot, pale, 0.35), pale, fresh);
         st.ribbon(&[a, tip], thin * (1.0 + 0.5 * fresh), unit * 0.005, ink(col).alpha((0.42 + 0.50 * fresh) * (1.0 - gone)));
     }
-    let mut since = 3;
     for (i, w) in words.iter().enumerate().take(shown) {
         let from = w.start - EARLY;
         let next = words.get(i + 1).map_or(f64::MAX, |n| n.start - EARLY);
-        let len = w.text.chars().count();
-        let strong = len >= 4 && w.text.split(' ').any(|w| !filler(w)) && next.min(end) - from > 0.42 && since >= 3 && rnd(seed, 60 + i as u32) < 0.75;
-        since = if strong { 0 } else { since + 1 };
+        let strong = strong[i];
 
         let land = from + if i > 0 { 0.16 } else { 0.0 };
         let p = at[i];

@@ -5,6 +5,7 @@
 use crate::art::Image;
 use crate::lyrics::Song;
 use crate::scene::*;
+use crate::timing::{Kind, Timing};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -300,7 +301,51 @@ pub struct Page {
     title: bool,
 }
 
-pub fn pages(song: &Song) -> Vec<Page> {
+/// All pages of a song.
+pub struct Pages {
+    all: Vec<Page>,
+    /// Every moment as it was written, and whether another one is used now.
+    written: Vec<f64>,
+    moved: bool,
+}
+
+impl Pages {
+    pub fn new(song: &Song) -> Pages {
+        let mut p = Pages { all: pages(song), written: vec![], moved: false };
+        let mut w = Vec::new();
+        p.times(&mut |t, _| w.push(*t));
+        Pages { written: w, ..p }
+    }
+
+    fn times(&mut self, f: &mut dyn FnMut(&mut f64, Kind)) {
+        for p in &mut self.all {
+            f(&mut p.start, Kind::Start);
+            f(&mut p.end, Kind::Start);
+            for w in p.lines.iter_mut().flatten() {
+                f(&mut w.1, Kind::Start);
+                f(&mut w.2, Kind::End);
+            }
+        }
+    }
+
+    /// Moves everything to when the words are really sung.
+    pub fn follow(&mut self, x: &Timing) {
+        if x.active() || self.moved {
+            let written = std::mem::take(&mut self.written);
+            let mut all = written.iter();
+            self.times(&mut |t, k| {
+                let w = *all.next().unwrap();
+                *t = if x.active() { x.at(w, k, TURN) } else { w };
+            });
+            (self.written, self.moved) = (written, x.active());
+        }
+    }
+}
+
+/// A page begins to go this much before the next one.
+const TURN: f64 = 0.20;
+
+fn pages(song: &Song) -> Vec<Page> {
     let mut out: Vec<Page> = Vec::new();
     for l in song.lines.iter().filter(|l| !l.words.is_empty()) {
         let words: Vec<_> = l.words.iter().map(|w| (w.text.clone(), w.start, w.end)).collect();
@@ -336,7 +381,7 @@ pub fn pages(song: &Song) -> Vec<Page> {
     }
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
     for i in 0..out.len() {
-        let next = out.get(i + 1).map_or(f64::INFINITY, |n| n.start - 0.15);
+        let next = out.get(i + 1).map_or(f64::INFINITY, |n| n.start);
         let last = out[i].lines.last().and_then(|l| l.last()).map_or(0.0, |w| w.2);
         out[i].end = next.min(if out[i].title { out[i].end } else { last + 6.0 });
     }
@@ -361,7 +406,7 @@ fn wall(v: View, room: &Room) -> [f32; 4] {
     [r - w, t, w, b - t]
 }
 
-pub fn write(st: &mut Stage, pages: &[Page]) {
+pub fn write(st: &mut Stage, Pages { all: pages, .. }: &Pages) {
     let v = st.v;
     let area = wall(v, room(v));
     let n = pages.partition_point(|p| p.start - 0.1 <= st.t);
@@ -372,7 +417,7 @@ pub fn write(st: &mut Stage, pages: &[Page]) {
 
 fn page(st: &mut Stage, p: &Page, [x0, y0, w, h]: [f32; 4]) {
     let t = st.t;
-    let gone = smooth(-0.05, 0.45, age(t, p.end));
+    let gone = smooth(-TURN as f32, 0.30, age(t, p.end));
     if gone >= 1.0 {
         return;
     }

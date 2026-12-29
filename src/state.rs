@@ -22,11 +22,13 @@ pub struct Prefs {
     pub study: bool,
     /// Look for new versions once a day.
     pub update: bool,
+    /// Give learned word times to LRCLIB, for everybody.
+    pub share: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { show: Show::All, offset: 0.0, guess: true, start_set: false, hear: true, study: false, update: true }
+        Prefs { show: Show::All, offset: 0.0, guess: true, start_set: false, hear: true, study: false, update: true, share: true }
     }
 }
 

@@ -14,12 +14,14 @@ pub struct Screen {
     pub end: f64,
     /// Two words in giant letters.
     pub giant: bool,
+    /// The word that gets selected (row and place).
+    pub key: Option<(usize, usize)>,
 }
 
 /// Fills screens with up to `most` rows of about `wide` letters.
 pub fn screens(lines: &[Line], wide: usize, most: usize, seed: u32) -> Vec<Screen> {
     let mut out: Vec<Screen> = Vec::new();
-    let new = |rows: Vec<Vec<Word>>, giant: bool| Screen { start: rows[0][0].start - LEAD, end: f64::MAX, rows, giant };
+    let new = |rows: Vec<Vec<Word>>, giant: bool| Screen { start: rows[0][0].start - LEAD, end: f64::MAX, rows, giant, key: None };
     for (n, l) in lines.iter().enumerate() {
         let mut left = l.words.as_slice();
         while !left.is_empty() {

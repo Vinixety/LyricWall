@@ -160,15 +160,13 @@ fn line(st: &mut Stage, l: &Line, end: f64, k: u32, plan: u32) {
             st.letter(&s, g, ink(col).alpha(gone * smooth(0.0, 0.02, age(t, b))), &at);
         }
         if i == cur {
-            // A solid block runs ahead while typing, then a thin blinking line waits.
+            // A thin line runs along while typing, then it blinks. (A solid block, as on old
+            // computers, looks like a picture that could not be shown.)
             let busy = t < w.start - LEAD + span;
             let y = p.y;
-            if busy {
-                let bw = (p.x + p.w - head).min(em * 0.9).max(em * 0.12);
-                let at = move |_: f64| Pose { skew: LEAN, ..pose(head + bw * 0.5, y) };
-                st.block(Fill::Solid, bw, em * 0.74, ink(pal.ink).alpha(gone), &at);
-            } else if (t * 1.6).fract() < 0.6 {
-                let at = move |t: f64| Pose { skew: LEAN, ..pose(p.x + p.w + em * 0.12, y + lift(t)) };
+            if busy || (t * 1.6).fract() < 0.6 {
+                let x = if busy { head + em * 0.04 } else { p.x + p.w + em * 0.12 };
+                let at = move |t: f64| Pose { skew: LEAN, ..pose(x, y + lift(t)) };
                 st.block(Fill::Solid, (em * 0.028).max(1.5), em * 0.86, ink(pal.ink).alpha(gone * 0.8), &at);
             }
         }

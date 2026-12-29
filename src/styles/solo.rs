@@ -20,8 +20,10 @@ pub enum Kind {
 pub struct Solo {
     pub kind: Kind,
     title: Vec<String>,
-    start: f64,
-    end: f64,
+    pub start: f64,
+    pub end: f64,
+    /// How long the title shows at first. `None` = until the singing begins.
+    first: Option<f64>,
 }
 
 /// The title comes back this often in very long instrumentals.
@@ -33,20 +35,19 @@ impl Solo {
         let turn = turn + (seed & 1) as usize;
         let forms = [Kind::Bars, Kind::Ring, Kind::Wave];
         let kind = if turn % 2 == 0 { forms[(turn / 2 + (seed >> 1) as usize % 3) % 3] } else { Kind::Space };
-        Solo { kind, title: title.to_vec(), start: b.start, end: b.end }
+        let first = if b.start <= 0.0 { 4.2 } else { 3.0 };
+        // Too short for two things: the title may stay.
+        let first = (b.end - b.start >= first + 2.2).then_some(first);
+        Solo { kind, title: title.to_vec(), start: b.start, end: b.end, first }
     }
 
     /// When the title shows, counted from the start of the instrumental.
     fn shows(&self, t: f64) -> (f64, f64) {
-        let long = self.end - self.start;
-        let first = if self.start <= 0.0 { 4.2 } else { 3.0 };
-        // Too short for two things: the title may stay.
-        let first = if long < first + 2.2 { long } else { first };
         let round = ((t - self.start) / AGAIN).floor().max(0.0);
         if round > 0.0 && self.end - (self.start + round * AGAIN) > 8.0 {
             (self.start + round * AGAIN, self.start + round * AGAIN + 5.0)
         } else {
-            (self.start, self.start + first)
+            (self.start, self.first.map_or(self.end, |f| self.start + f))
         }
     }
 }

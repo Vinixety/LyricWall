@@ -21,6 +21,7 @@ To preview LyricWall without Spotify, run `LyricWall.exe --demo` from a terminal
 | Timing: Learn this song's timing again | Forgets what was learned about this song and listens again |
 | Timing: Show lyrics that have no timing | On by default, see "Lyrics" |
 | Follow Spotify's sound | On by default. Hears the beat and the singer, see "What it hears" |
+| Share learned word times (public) | On by default. Others get the times that were learned on your PC, see "Sharing" |
 | Start with Windows | On from the first time you open LyricWall. Untick it and it stays off |
 | Update by itself | On by default, see "Updates" |
 | Add my own lyrics... | Opens the folder for your own files, see "Lyrics" |
@@ -39,6 +40,7 @@ Most lyrics only say when each *line* begins. LyricWall works out the words itse
 - **During the last seconds of the song** it works out when every single word was sung and remembers it. From the second time on, words come when they are sung. This needs the song to be played through once, with the wallpaper visible.
 - **Spotify's clock is not always exact.** For songs whose word times are known, LyricWall listens to the first 30 words or so to see how far off it is, and moves the lyrics by that much.
 - If the lyrics do not fit what was sung, nothing is remembered.
+- The words wait, but the movement on the screen never stops for them.
 - Lyrics without any times are spread over the song at first, so lines can be many seconds off, and are right from the second time on.
 
 Measured on 20 songs in English, French, German and Spanish that the recognition was not trained on:
@@ -46,7 +48,7 @@ Measured on 20 songs in English, French, German and Spanish that the recognition
 | Shown within 0.2 s of being sung | All words | Words after a pause inside a line |
 | --- | --- | --- |
 | Without listening (version 1.3.1) | 49 % | 10 % |
-| First time | 57 % | 25 % |
+| First time | 55 % | 22 % |
 | From the second time on | 90 % | 81 % |
 
 In one of the 20 songs the singer was too hard to hear, so nothing was remembered.
@@ -57,13 +59,26 @@ It can read lyrics in Latin, Cyrillic and Greek letters aloud. For other scripts
 
 To use your own lyrics, choose "Add my own lyrics..." and save a file named `Artist - Title.lrc` there. It is used the next time the song starts. A `.txt` file with only the words also works.
 
+## Sharing
+
+When LyricWall has learned a song, it gives the word times to LRCLIB, the database that the lyrics came from. Whoever plays that song afterwards has exact times from the first play, in LyricWall and in other programs that use LRCLIB.
+
+- **What is sent:** the title, artist, album and length of the song as they already stand in LRCLIB, and the lyrics with a time for every word. Nothing about you, no account and never any sound. As with every website, LRCLIB's server sees your internet address.
+- **It is public** and cannot be taken back from LyricWall.
+- **Nothing gets lost:** every line stays exactly as it was written, at its old place in the song. Only the words inside get times.
+- **Only good times are sent:** the lyrics have to come from LRCLIB, must not have word times yet, and have to fit the recording and the singing well. In a test with 20 songs, 13 were good enough. A song is sent once.
+- LRCLIB asks for a small sum first, so that nobody floods it. Your PC works on it in the background for up to a few minutes, after everything else and never while a game or another maximised app is open.
+- Your own lyrics, lyrics timed by tapping and lyrics from Unison are never sent.
+
+Untick "Share learned word times (public)" and nothing is sent.
+
 ## What it hears
 
 Windows 11 can hand one program's own sound to another. LyricWall asks for Spotify's, and only while the wallpaper is visible and music plays.
 
 - It never uses your microphone and cannot hear other apps.
 - The sound is looked at while it passes by. It is never saved and never sent anywhere.
-- What is remembered about a song is a small text file with its words and their times.
+- What is remembered about a song is a small text file with its words and their times. These times can be shared, see "Sharing".
 
 Untick "Follow Spotify's sound" and it does not listen at all.
 
@@ -82,11 +97,11 @@ Once a day LyricWall looks at the `update` folder of [its page on GitHub](https:
 
 ## What it touches
 
-- **Internet:** all of the network code is in `src/net.rs`. It only downloads:
-  - from `lrclib.net`: up to six searches per song with the title and artist;
-  - from `unison.betterlyrics.org`: at most one question per song with the title, artist and length;
-  - from `raw.githubusercontent.com`: once a day, for updates. This sends nothing about you or your music.
-- **Files:** `%LOCALAPPDATA%\LyricWall` holds `settings.txt`, `log.txt` and `log-before.txt`, lyrics you added or timed yourself (`lyrics`), the learned times (`times`, one small file per song), and a copy of `LyricWall.exe`, which is the one that updates itself and starts with Windows, so you can delete the download. The log lists the songs played and the apps that paused the wallpaper since the last start, and what went wrong, if anything did; `log-before.txt` is the one from the start before. None of it leaves your PC.
+- **Internet:** all of the network code is in `src/net.rs`. It talks to three places:
+  - `lrclib.net`: up to six searches per song with the title and artist, and the learned word times, see "Sharing";
+  - `unison.betterlyrics.org`: at most one question per song with the title, artist and length;
+  - `raw.githubusercontent.com`: once a day, for updates. This sends nothing about you or your music.
+- **Files:** `%LOCALAPPDATA%\LyricWall` holds `settings.txt`, `log.txt` and `log-before.txt`, lyrics you added or timed yourself (`lyrics`), the learned times (`times`, one small file per song), and a copy of `LyricWall.exe`, which is the one that updates itself and starts with Windows, so you can delete the download. The log lists the songs played and the apps that paused the wallpaper since the last start, and what went wrong, if anything did; `log-before.txt` is the one from the start before. None of these files leaves your PC, apart from learned word times if you share them.
 - **Registry:** one `Run` entry, only while "Start with Windows" is ticked.
 - No admin rights, no account, no tracking.
 

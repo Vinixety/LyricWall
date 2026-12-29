@@ -11,14 +11,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{implement, w, Interface, Ref, Result, HRESULT};
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CoInitializeEx, BLOB, COINIT_MULTITHREADED};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_LOWEST};
 use windows::Win32::System::Variant::VT_BLOB;
 
 pub const RATE: u32 = 44_100;
@@ -82,6 +82,38 @@ pub fn start(shared: Arc<Shared>, mut also: Listener) {
     });
 }
 
+/// Sends learned times to LRCLIB. Gives up after a while; it is no loss.
+fn give(shared: &Shared, message: &str) -> bool {
+    unsafe {
+        // Everything else on this computer goes first.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+    let wanted = || {
+        let s = shared.lock();
+        s.prefs.share && !s.quit
+    };
+    // Nor does it run next to a game or anything else that pauses the wallpaper.
+    let free = || shared.lock().paused_by.is_none();
+    let begin = Instant::now();
+    for wait in [0, 60, 600] {
+        std::thread::sleep(Duration::from_secs(wait));
+        while !free() && wanted() && begin.elapsed().as_secs() < 3 * 3600 {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+        if !wanted() {
+            return false;
+        }
+        match crate::net::share(message, &|| wanted() && free()) {
+            Ok(()) => {
+                log("sharing: the times of this song are at LRCLIB now");
+                return true;
+            }
+            Err(e) => log(&format!("sharing: {e}")),
+        }
+    }
+    false
+}
+
 /// Learns the times of the words while a song plays for the first time (src/learn.rs) and
 /// remembers them in `dir`. Has its own thread, so the sound never has to wait.
 pub fn learner(shared: Arc<Shared>, live: Arc<Live>, dir: PathBuf) -> Listener {
@@ -106,16 +138,22 @@ pub fn learner(shared: Arc<Shared>, live: Arc<Live>, dir: PathBuf) -> Listener {
                     let wanted = matches!(s.lyrics, Lyrics::LineSync | Lyrics::WordSync | Lyrics::Learned | Lyrics::OtherVersion | Lyrics::Guessed) && !s.song.lines.is_empty();
                     (wanted.then_some(task), matches!(s.lyrics, Lyrics::Searching | Lyrics::Offline))
                 });
-                (s.track, s.song_id, change, s.clock.position(at))
+                (s.track, s.song_id, change, s.clock.exact(at))
             };
             let work = |h: Homework, track: u64| {
-                let (dir, learned) = (dir.clone(), learned.clone());
+                let (dir, learned, shared) = (dir.clone(), learned.clone(), shared.clone());
                 std::thread::spawn(move || {
-                    if let Some(song) = h.solve() {
-                        match h.save(&dir, &song) {
-                            Ok(()) if track > 0 => learned.store(track, Relaxed),
-                            Ok(()) => {}
-                            Err(e) => log(&format!("learning: could not save: {e}")),
+                    let Some(l) = h.solve() else { return };
+                    match h.save(&dir, &l.song) {
+                        Ok(()) if track > 0 => learned.store(track, Relaxed),
+                        Ok(()) => {}
+                        Err(e) => return log(&format!("learning: could not save: {e}")),
+                    }
+                    if let Some(m) = Some(()).filter(|_| shared.lock().prefs.share).and_then(|_| h.message(&dir, &l)) {
+                        let mark = h.mark(&dir);
+                        drop(h); // some megabytes
+                        if give(&shared, &m) {
+                            let _ = std::fs::write(mark, "");
                         }
                     }
                 });

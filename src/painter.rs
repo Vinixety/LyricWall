@@ -12,6 +12,7 @@ use crate::{desktop, listen, log, study};
 use std::sync::Arc;
 use std::time::Duration;
 use windows::Win32::Foundation::{COLORREF, HWND};
+use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -96,11 +97,73 @@ struct Desk {
     speed: f64,
     /// Where the arm is, as a part of the song.
     arm: f64,
-    pages: Option<(u64, Vec<study::Page>)>,
+    pages: Option<(u64, study::Pages)>,
 }
 
 /// 33 1/3 turns a minute.
 const TURN: f64 = 3.49;
+
+/// Waits for the moment to begin the next picture. Roughly 60 a second is plenty, also on
+/// 144 Hz and faster screens, but they have to come in step with the screen: every second
+/// or third time that it shows a new picture. Otherwise all movement looks uneven.
+fn rest(begin: f64) {
+    let t = match beat() {
+        Some((shown, every)) => {
+            let n = (1.0 / every / 85.0).ceil().max(1.0);
+            // A little after the screen has changed.
+            let from = shown + 0.1 * every;
+            from + ((begin + (n - 0.5) * every - from) / every).ceil() * every
+        }
+        None => begin + 1.0 / 75.0,
+    };
+    let left = t - now();
+    if left > 0.0 {
+        std::thread::sleep(Duration::from_secs_f64(left.min(0.05)));
+    }
+}
+
+/// When the screen last showed a new picture, and how many seconds pass between two.
+fn beat() -> Option<(f64, f64)> {
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    let mut i = DWM_TIMING_INFO { cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let (mut c, mut f) = (0i64, 0i64);
+    unsafe {
+        DwmGetCompositionTimingInfo(HWND::default(), &mut i).ok()?;
+        QueryPerformanceCounter(&mut c).ok()?;
+        QueryPerformanceFrequency(&mut f).ok()?;
+    }
+    let (ago, every) = (c.wrapping_sub(i.qpcVBlank as i64) as f64 / f as f64, i.qpcRefreshPeriod as f64 / f as f64);
+    ((0.002..0.05).contains(&every) && (-0.1..1.0).contains(&ago)).then(|| (now() - ago, every))
+}
+
+/// Notes in the log when a picture came late, and what took so long.
+#[derive(Default)]
+struct Late {
+    /// When the picture before was begun, drawn and shown.
+    before: Option<[f64; 3]>,
+    many: u32,
+    worst: (f64, String),
+    told: f64,
+}
+
+impl Late {
+    fn step(&mut self, begin: f64) {
+        if let Some([a, b, c]) = self.before.take() {
+            let all = begin - a;
+            if all > 0.050 {
+                self.many += 1;
+                if all > self.worst.0 {
+                    let ms = |t: f64| (t * 1000.0).round();
+                    self.worst = (all, format!("{} ms: drawing {}, showing {}, waiting {}", ms(all), ms(b - a), ms(c - b), ms(begin - c)));
+                }
+            }
+        }
+        if self.many > 0 && begin - self.told > 20.0 {
+            log(&format!("late pictures: {}, the worst after {}", self.many, self.worst.1));
+            *self = Late { told: begin, ..Default::default() };
+        }
+    }
+}
 
 pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
     // Needed for opening study mode's pictures.
@@ -113,7 +176,10 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
     let mut art_id = 0;
     let mut last = now();
     let mut busy = f64::MIN; // last time music was playing
-    let mut looked = f64::MIN;
+    let lookout = desktop::Lookout::default();
+    // When the open windows were asked for, and whether an answer has come since the music began.
+    let (mut looked, mut known) = (f64::MIN, false);
+    let mut late = Late::default();
     let mut hidden_since = f64::MIN;
     let mut reason: Option<String> = None;
     let mut ears = Ears::default();
@@ -140,7 +206,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
                 .iter()
                 .map(|s| Pane { screen: *s, gate: Gate::default(), want: false, level: 0.0, sent: -1, surface: None, plan: None })
                 .collect();
-            looked = f64::MIN;
+            (looked, known) = (f64::MIN, false);
             drop(s);
             adopted(screens_id); // the old windows may be destroyed now
             continue;
@@ -159,7 +225,11 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
 
         if music && begin - looked > LOOK_EVERY {
             looked = begin;
-            let apps = desktop::apps();
+            lookout.ask();
+        }
+        known &= music;
+        if let Some(apps) = lookout.answer().filter(|_| music) {
+            known = true;
             let mut why = None;
             for p in &mut panes {
                 let hit = apps.iter().find(|a| blocks(&a.rect, a.maximised, &p.screen.full, &p.screen.work));
@@ -178,7 +248,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
 
         let mut active = false;
         for p in &mut panes {
-            p.want = music && !p.gate.blocked();
+            p.want = known && !p.gate.blocked();
             p.level = (p.level + if p.want { dt / FADE_IN } else { -dt / FADE_OUT }).clamp(0.0, 1.0);
             if p.level <= 0.0 && !p.want {
                 p.apply(1.0);
@@ -204,10 +274,12 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
                 }
             }
             (study_on, dip) = (prefs.study && !no_desk, 1.0);
-            shared.wait(if music { 400 } else { 1000 });
+            late.before = None;
+            shared.wait(if music && !known { 10 } else if music { 400 } else { 1000 });
             continue;
         }
         hidden_since = f64::MIN;
+        late.step(begin);
 
         if gpu.is_none() {
             art_id = cur_art;
@@ -244,7 +316,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
             desk.angle = (desk.angle + desk.speed * dt) % std::f64::consts::TAU;
             desk.arm += (through - desk.arm) * (1.0 - (-dt * 2.5).exp());
             if desk.pages.as_ref().is_none_or(|p| p.0 != song_id) {
-                desk.pages = Some((song_id, study::pages(&song)));
+                desk.pages = Some((song_id, study::Pages::new(&song)));
             }
             for (n, art, img) in &desk.pile.covers {
                 if !r.holds(*n, *art) {
@@ -255,15 +327,19 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
             }
         }
         let sound = ears.step(begin, dt, playing, prefs.hear);
-        // The lyrics wait for the singer.
+        // The words wait for the singer.
         let pos = pace.step(&live, song_id, at, prefs.offset, dt);
+        if let Some(p) = desk.pages.as_mut().filter(|p| study_on && p.0 == song_id) {
+            p.1.follow(&pace.timing);
+        }
         #[cfg(feature = "dev")]
         if let Ok(p) = std::env::var("LYRICWALL_TEST_TRACE") {
             use std::io::Write;
-            let _ = std::fs::OpenOptions::new().append(true).create(true).open(p).and_then(|mut f| writeln!(f, "{song_id} {at:.3} {pos:.3}"));
+            let _ = std::fs::OpenOptions::new().append(true).create(true).open(p).and_then(|mut f| writeln!(f, "{song_id} {at:.3} {pos:.3} {}", pace.timing.count()));
         }
         let mut ok = Ok(());
         let mut first = true;
+        let mut drawn = begin;
         for (i, p) in panes.iter_mut().enumerate() {
             if p.level <= 0.0 && !p.want {
                 continue;
@@ -297,8 +373,11 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
                 if p.plan.as_ref().is_none_or(|x| x.0 != want) {
                     p.plan = Some((want, Plan::for_monitor(&song, seed, prefs.show, i)));
                 }
-                r.draw(s, &Frame { plan: &p.plan.as_ref().unwrap().1, pos, clock: begin, sound });
+                let plan = &mut p.plan.as_mut().unwrap().1;
+                plan.follow(&pace.timing, pos);
+                r.draw(s, &Frame { plan, pos, clock: begin, sound });
             }
+            drawn = now();
             // Pace on one monitor only, or several monitors would add up.
             ok = r.present(s, first as u32);
             first = false;
@@ -316,10 +395,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, adopted: impl Fn(u64)) {
             continue;
         }
 
-        // Roughly 60 frames a second is plenty, also on 144 Hz and faster screens.
-        let spent = now() - begin;
-        if spent < 1.0 / 75.0 {
-            std::thread::sleep(Duration::from_secs_f64(1.0 / 75.0 - spent));
-        }
+        late.before = Some([begin, drawn, now()]);
+        rest(begin);
     }
 }

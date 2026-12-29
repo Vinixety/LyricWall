@@ -65,6 +65,7 @@ mod app {
     const M_HEAR: usize = 34;
     const M_UPDATE: usize = 35;
     const M_CHECK: usize = 36;
+    const M_SHARE: usize = 37;
     const M_QUIT: usize = 40;
     /// One entry per style follows.
     const M_STYLE: usize = 100;
@@ -137,6 +138,7 @@ mod app {
             hear: yes("hear"),
             study: on("study"),
             update: yes("update"),
+            share: yes("share"),
         }
     }
 
@@ -153,7 +155,7 @@ mod app {
         };
         let yes = |b: bool| if b { "yes" } else { "no" };
         let mut t = format!("show={show}\noffset={:.1}\n", p.offset);
-        for (k, v) in [("guess_timing", p.guess), ("start_set", p.start_set), ("hear", p.hear), ("study", p.study), ("update", p.update)] {
+        for (k, v) in [("guess_timing", p.guess), ("start_set", p.start_set), ("hear", p.hear), ("study", p.study), ("update", p.update), ("share", p.share)] {
             t += &format!("{k}={}\n", yes(v));
         }
         let _ = std::fs::write(folder().join("settings.txt"), t);
@@ -549,6 +551,7 @@ mod app {
             add(timing.0 as usize, "Timing", MF_POPUP);
             line();
             add(M_HEAR, "Follow Spotify's sound", tick(prefs.hear));
+            add(M_SHARE, "Share learned word times (public)", if prefs.hear { tick(prefs.share) } else { MF_GRAYED });
             add(M_AUTOSTART, "Start with Windows", tick(autostart()));
             add(M_UPDATE, "Update by itself", tick(prefs.update));
             add(M_CHECK, &format!("Check for updates (this is {})", env!("CARGO_PKG_VERSION")), MF_UNCHECKED);
@@ -622,6 +625,7 @@ mod app {
             M_STUDY => edit(&|p| p.study = !p.study),
             M_HEAR => edit(&|p| p.hear = !p.hear),
             M_UPDATE => edit(&|p| p.update = !p.update),
+            M_SHARE => edit(&|p| p.share = !p.share),
             M_CHECK => look_for_update(main, true),
             M_FOLDER => unsafe {
                 let d = folder().join("lyrics");

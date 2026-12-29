@@ -4,13 +4,15 @@ use crate::art::Image;
 use crate::raster::Shape;
 use crate::scene::{self, Face, Fill, Palette, Quad, Sprite, Sprites, Stage, View};
 use crate::sound::Sound;
-use crate::study::{self, Page};
+use crate::study::{self, Pages};
 use crate::styles::Plan;
 use crate::text::{draw_shape, Bitmap, Fonts};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use windows::core::{s, Error, Interface, Result, PCSTR};
 use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::Fxc::*;
@@ -85,8 +87,8 @@ macro_rules! pictures {
         }
     };
 }
-static WIDE: Pictures = pictures!("wide", [0.156977, 0.302778, 0.200000, 0.544444], [0.391860, 0.583333, 0.258140, 0.311111], [0.524419, 0.544444, 0.103488, 0.169444]);
-static TALL: Pictures = pictures!("tall", [0.0, 0.4, 0.688889, 0.315625], [0.144444, 0.653125, 0.744444, 0.232813], [0.536111, 0.635938, 0.302778, 0.125]);
+static WIDE: Pictures = pictures!("wide", [0.15, 0.277778, 0.3, 0.580556], [0.391860, 0.583333, 0.258140, 0.311111], [0.524419, 0.544444, 0.103488, 0.169444]);
+static TALL: Pictures = pictures!("tall", [0.0, 0.36875, 0.719444, 0.45], [0.144444, 0.653125, 0.744444, 0.232813], [0.536111, 0.635938, 0.302778, 0.125]);
 
 /// Covers are kept at this size.
 const COVER: usize = 640;
@@ -103,7 +105,7 @@ struct Desk {
 
 /// One moment of study mode.
 pub struct Moment<'a> {
-    pub pages: &'a [Page],
+    pub pages: &'a Pages,
     pub pos: f64,
     pub clock: f64,
     /// How far through the song, 0 to 1.
@@ -122,10 +124,78 @@ struct Cached {
     used: u64,
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Text(String, Face, u32, bool),
     Shape(Shape, u32),
+}
+
+/// A picture to be made: what, how big, and how much bigger it is shown.
+struct Job(Key, u32, f32);
+type Made = (Key, Option<Bitmap>, f32);
+
+/// Makes the pictures of words in its own thread. A big word takes some hundredths of a
+/// second, and the movement would halt for that long.
+struct Helper {
+    todo: Arc<(Mutex<(VecDeque<Job>, bool)>, Condvar)>,
+    done: Receiver<Made>,
+}
+
+impl Helper {
+    fn new() -> Helper {
+        let (tx, done) = channel();
+        let todo: Arc<(Mutex<(VecDeque<Job>, bool)>, Condvar)> = Arc::default();
+        let list = todo.clone();
+        std::thread::spawn(move || {
+            crate::steady("words", || {
+                let mut fonts = Fonts::new();
+                loop {
+                    let mut l = list.0.lock().unwrap_or_else(|e| e.into_inner());
+                    while l.0.is_empty() && !l.1 {
+                        l = list.1.wait(l).unwrap_or_else(|e| e.into_inner());
+                    }
+                    if l.1 {
+                        return;
+                    }
+                    let Some(Job(key, size, k)) = l.0.pop_front() else { continue };
+                    drop(l);
+                    let b = make(&mut fonts, &key, size);
+                    if tx.send((key, b, k)).is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        Helper { todo, done }
+    }
+
+    /// `now` = needed at once, so it comes before everything else.
+    fn ask(&self, job: Option<Job>, key: &Key, now: bool) {
+        let mut l = self.todo.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(j) = job {
+            l.0.push_back(j);
+            self.todo.1.notify_one();
+        }
+        if now {
+            if let Some(j) = l.0.iter().position(|j| j.0 == *key).and_then(|i| l.0.remove(i)) {
+                l.0.push_front(j);
+            }
+        }
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.todo.0.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        self.todo.1.notify_all();
+    }
+}
+
+fn make(fonts: &mut Fonts, key: &Key, size: u32) -> Option<Bitmap> {
+    match key {
+        Key::Text(text, face, _, split) => fonts.draw(text, *face, size, *split),
+        Key::Shape(shape, _) => Some(draw_shape(*shape, size)),
+    }
 }
 
 /// Text textures, created on demand and thrown away when no longer on screen.
@@ -138,9 +208,18 @@ struct Store {
     items: HashMap<usize, Cached>,
     next: usize,
     frame: u64,
-    /// While looking ahead: how many new textures may still be made.
+    helper: Helper,
+    /// What the helper was asked for, when; and what it made that is not a texture yet.
+    asked: HashMap<Key, u64>,
+    ready: HashMap<Key, (Option<Bitmap>, f32, u64)>,
+    /// While looking ahead: how many textures may still be made. Otherwise: how long the
+    /// picture may wait for what is missing. A word that takes longer comes a little later.
     budget: Option<u32>,
+    until: Instant,
 }
+
+/// So long, in milliseconds.
+const PATIENCE: u64 = 4;
 
 /// Taller letters than this only exist on screens beyond 4K.
 const MAX_EM: f32 = 1300.0;
@@ -161,13 +240,11 @@ impl Sprites for Store {
         if let Some(s) = self.known(&key) {
             return Some(s);
         }
-        self.spend()?;
         // Stay well inside the GPU's texture width limit for very long words.
         let cells = if split { text.chars().count() as f32 * 0.24 } else { 0.3 };
         let widest = 15000.0 / (self.measure(text, face) + cells).max(0.1);
         let real = (em as f32).min(MAX_EM).min(widest).max(8.0) as u32;
-        let b = self.fonts.draw(text, face, real, split)?;
-        self.keep(key, b, em as f32 / real as f32)
+        self.get(Job(key, real, em as f32 / real as f32))
     }
 
     fn shape(&mut self, shape: Shape, size: u32) -> Option<Rc<Sprite>> {
@@ -175,8 +252,7 @@ impl Sprites for Store {
         if let Some(s) = self.known(&key) {
             return Some(s);
         }
-        self.spend()?;
-        self.keep(key, draw_shape(shape, size.clamp(4, 3000)), 1.0)
+        self.get(Job(key, size.clamp(4, 3000), 1.0))
     }
 }
 
@@ -187,15 +263,35 @@ impl Store {
         Some(c.sprite.clone())
     }
 
-    fn spend(&mut self) -> Option<()> {
-        match &mut self.budget {
-            Some(0) => None,
-            Some(n) => {
-                *n -= 1;
-                Some(())
-            }
-            None => Some(()),
+    /// Something that is not there yet.
+    fn get(&mut self, job: Job) -> Option<Rc<Sprite>> {
+        let key = job.0.clone();
+        while let Ok(m) = self.helper.done.try_recv() {
+            self.take(m);
         }
+        if !self.ready.contains_key(&key) {
+            let new = self.asked.insert(key.clone(), self.frame).is_none();
+            self.helper.ask(new.then_some(job), &key, self.budget.is_none());
+        }
+        while self.budget.is_none() && !self.ready.contains_key(&key) {
+            let left = self.until.saturating_duration_since(Instant::now());
+            let m = self.helper.done.recv_timeout(left).ok()?;
+            self.take(m);
+        }
+        // Handing it to the graphics card takes a moment as well.
+        if let Some(n) = &mut self.budget {
+            *n = n.checked_sub(1)?;
+        }
+        if self.ready.get(&key)?.0.is_none() {
+            return None; // there is nothing to see
+        }
+        let (b, k, _) = self.ready.remove(&key)?;
+        self.keep(key, b?, k)
+    }
+
+    fn take(&mut self, (key, b, k): Made) {
+        self.asked.remove(&key);
+        self.ready.insert(key, (b, k, self.frame));
     }
 
     fn keep(&mut self, key: Key, b: Bitmap, k: f32) -> Option<Rc<Sprite>> {
@@ -222,6 +318,8 @@ impl Store {
             self.items.retain(|_, c| c.used >= old);
             let items = &self.items;
             self.map.retain(|_, id| items.contains_key(id));
+            self.ready.retain(|_, r| r.2 >= old);
+            self.asked.retain(|_, at| *at >= old);
             if self.widths.len() > 4000 {
                 self.widths.clear();
             }
@@ -324,6 +422,8 @@ pub struct Renderer {
     flow_srv: ID3D11ShaderResourceView,
     store: Store,
     peek: usize,
+    /// How long a picture may wait for a word that is not ready.
+    pub patience: Duration,
     palette: Palette,
     prev: Palette,
     changed_at: f64,
@@ -438,9 +538,14 @@ impl Renderer {
                     items: HashMap::new(),
                     next: 0,
                     frame: 0,
+                    helper: Helper::new(),
+                    asked: HashMap::new(),
+                    ready: HashMap::new(),
                     budget: None,
+                    until: Instant::now(),
                 },
                 peek: 0,
+                patience: Duration::from_millis(PATIENCE),
                 palette,
                 prev: palette,
                 changed_at: -10.0,
@@ -509,11 +614,12 @@ impl Renderer {
     pub fn draw(&mut self, s: &Surface, f: &Frame) {
         let pal = self.colours(f.clock);
         let v = View { w: s.w as f32, h: s.h as f32 };
+        self.store.until = Instant::now() + self.patience;
         let mut st = Stage { v, t: f.pos, pal, sp: &mut self.store, sound: f.sound, out: Vec::new() };
         let back = f.plan.draw(&mut st);
         let quads = st.out;
-        // Peek a moment ahead and prepare one new texture per frame, so that big
-        // words are ready before they are needed.
+        // Peek a moment ahead, so that big words are ready before they are needed. One
+        // new texture per frame.
         self.peek = (self.peek + 1) % 4;
         self.store.budget = Some(1);
         f.plan.draw(&mut Stage { v, t: f.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound: f.sound, out: Vec::new() });
@@ -647,6 +753,7 @@ impl Renderer {
         let room = study::room(v);
         self.furnish(room.tall)?;
         let pal = self.colours(m.clock);
+        self.store.until = Instant::now() + self.patience;
         let mut st = Stage { v, t: m.pos, pal, sp: &mut self.store, sound: Sound::default(), out: Vec::new() };
         study::write(&mut st, m.pages);
         let quads = st.out;

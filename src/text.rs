@@ -3,20 +3,34 @@
 use crate::lyrics::is_cjk;
 use crate::raster::{self, Canvas, Path, Seg, Shape};
 use crate::scene::{splittable, Face, Glyph};
+use crate::ttf::Ttf;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{POINT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 
-/// Private to this process; nothing gets installed.
-static FONTS: [&[u8]; 5] = [
-    include_bytes!("../assets/LyricWallSans.ttf"),
-    include_bytes!("../assets/LyricWallSerif.ttf"),
-    include_bytes!("../assets/PinyonScript-Latin.ttf"),
-    include_bytes!("../assets/Pictures.ttf"),
-    include_bytes!("../assets/LyricWallBook.ttf"),
-];
+/// Our own fonts: letters, drawings, and what Windows calls them is of no interest.
+fn own(face: Face) -> &'static Ttf {
+    static FONTS: OnceLock<[Ttf; 5]> = OnceLock::new();
+    let all = FONTS.get_or_init(|| {
+        [
+            &include_bytes!("../assets/LyricWallSans.ttf")[..],
+            include_bytes!("../assets/LyricWallSerif.ttf"),
+            include_bytes!("../assets/PinyonScript-Latin.ttf"),
+            include_bytes!("../assets/Pictures.ttf"),
+            include_bytes!("../assets/LyricWallBook.ttf"),
+        ]
+        .map(|f| Ttf::new(f).expect("our own font"))
+    });
+    &all[face as usize]
+}
+
+/// Which of our fonts has this letter? Drawings can stand between letters as well.
+fn ours(face: Face, c: char) -> Option<&'static Ttf> {
+    [face, Face::Picture].into_iter().map(own).find(|f| f.has(c))
+}
 
 type Font = (&'static str, i32);
 
@@ -34,14 +48,23 @@ const REST: [Font; 9] = [
 ];
 const CHINESE: [Font; 2] = [("Microsoft YaHei UI", 700), ("Microsoft JhengHei UI", 700)];
 
-fn first_choice(f: Face) -> &'static [Font] {
+/// Fonts of Windows that look a little like ours.
+fn similar(f: Face) -> &'static [Font] {
     match f {
-        Face::Sans => &[("LyricWall Sans", 400)],
-        Face::Serif => &[("LyricWall Serif", 400), ("Georgia", 700)],
-        Face::Script => &[("Pinyon Script", 400), ("Segoe Script", 400)],
-        Face::Picture => &[("LyricWall Pictures", 400)],
-        Face::Book => &[("LyricWall Book", 400), ("Georgia", 400), ("Segoe UI", 400)],
+        Face::Sans | Face::Picture => &[],
+        Face::Serif => &[("Georgia", 700)],
+        Face::Script => &[("Segoe Script", 400)],
+        Face::Book => &[("Georgia", 400), ("Segoe UI", 400)],
     }
+}
+
+/// Where the letters of a text come from.
+#[derive(Clone, Copy)]
+enum Source {
+    Ours,
+    Windows(Font),
+    /// No font has all of it, so every letter is looked for by itself.
+    Each,
 }
 
 /// Outlines are read at this size and then scaled, which keeps them precise.
@@ -64,8 +87,7 @@ struct Outline {
 
 pub struct Fonts {
     dc: HDC,
-    mem: Vec<windows::Win32::Foundation::HANDLE>,
-    chosen: HashMap<(Face, String), Font>,
+    chosen: HashMap<(Face, String), Source>,
 }
 
 struct Selected {
@@ -90,17 +112,10 @@ fn wide(s: &str) -> Vec<u16> {
 impl Fonts {
     pub fn new() -> Self {
         unsafe {
-            let mem = FONTS
-                .iter()
-                .map(|f| {
-                    let n = 0u32;
-                    AddFontMemResourceEx(f.as_ptr() as *const c_void, f.len() as u32, None, &n)
-                })
-                .collect();
             let dc = CreateCompatibleDC(None);
             SetBkMode(dc, TRANSPARENT);
             SetTextAlign(dc, TA_BASELINE | TA_LEFT);
-            Fonts { dc, mem, chosen: HashMap::new() }
+            Fonts { dc, chosen: HashMap::new() }
         }
     }
 
@@ -130,6 +145,9 @@ impl Fonts {
             if got.trim_end_matches('\0') != font.0 {
                 return false; // Windows substituted something else
             }
+            if text.chars().any(|c| c as u32 > 0xffff && !is_cjk(c)) {
+                return false; // cannot be looked up
+            }
             let u: Vec<u16> = text.chars().filter(|c| (*c as u32) < 0x10000).collect::<String>().encode_utf16().collect();
             let mut idx = vec![0u16; u.len() + 1];
             let z: Vec<u16> = u.iter().copied().chain([0]).collect();
@@ -138,7 +156,10 @@ impl Fonts {
         }
     }
 
-    fn font(&mut self, text: &str, face: Face) -> Font {
+    fn source(&mut self, text: &str, face: Face) -> Source {
+        if text.chars().all(|c| ours(face, c).is_some()) {
+            return Source::Ours;
+        }
         let key = (face, text.to_string());
         if let Some(f) = self.chosen.get(&key) {
             return *f;
@@ -146,12 +167,12 @@ impl Fonts {
         // Without any kana it is more likely Chinese, so prefer Chinese shapes.
         let kana = text.chars().any(|c| (0x3040..=0x30ff).contains(&(c as u32)));
         let chinese: &[Font] = if text.chars().any(is_cjk) && !kana { &CHINESE } else { &[] };
-        let f = [chinese, first_choice(face), &REST]
-            .into_iter()
-            .flatten()
-            .find(|f| self.has_all(**f, text))
-            .copied()
-            .unwrap_or(("Segoe UI", 700));
+        let f = [chinese, similar(face), &REST].into_iter().flatten().find(|f| self.has_all(**f, text));
+        let f = match f {
+            Some(f) => Source::Windows(*f),
+            None if splittable(text) => Source::Each,
+            None => Source::Windows(("Segoe UI", 700)),
+        };
         if self.chosen.len() > 3000 {
             self.chosen.clear();
         }
@@ -161,9 +182,30 @@ impl Fonts {
 
     /// Text width at font size 1.
     pub fn measure(&mut self, text: &str, face: Face) -> f32 {
-        let font = self.font(text, face);
-        let _s = self.select(font);
-        self.width(&wide(text))
+        match self.source(text, face) {
+            Source::Ours => text.chars().filter_map(|c| Some(ours(face, c)?.width(c))).sum(),
+            Source::Windows(f) => {
+                let _s = self.select(f);
+                self.width(&wide(text))
+            }
+            Source::Each => text.chars().map(|c| self.alone(c, face).1).sum(),
+        }
+    }
+
+    /// One letter and its width. Empty if no font has it: better than a box.
+    fn alone(&mut self, c: char, face: Face) -> (Path, f32) {
+        if let Some(f) = ours(face, c) {
+            return (f.letter(c), f.width(c));
+        }
+        let Source::Windows(f) = self.source(&c.to_string(), face) else { return (Path::new(), 0.0) };
+        let _s = self.select(f);
+        self.drawn(c)
+    }
+
+    /// The same for the font that is selected.
+    fn drawn(&self, c: char) -> (Path, f32) {
+        let u = wide(&c.to_string());
+        (if u.len() == 1 { self.letter(u[0]) } else { self.shaped(&u) }, self.width(&u))
     }
 
     fn width(&self, u: &[u16]) -> f32 {
@@ -175,18 +217,17 @@ impl Fonts {
     }
 
     fn outline(&mut self, text: &str, face: Face, split: bool) -> Outline {
-        let font = self.font(text, face);
-        let _s = self.select(font);
+        let source = self.source(text, face);
+        let _s = if let Source::Windows(f) = source { Some(self.select(f)) } else { None };
         // Joined scripts must be shaped as a whole; everything else goes letter by letter.
-        if !splittable(text) {
+        if !splittable(text) && !matches!(source, Source::Ours) {
             let u = wide(text);
             return Outline { parts: vec![(self.shaped(&u), 0.0)], advance: self.width(&u) };
         }
         let mut x = 0.0;
         let mut parts: Vec<(Path, f32)> = Vec::new();
         for c in text.chars() {
-            let u = wide(&c.to_string());
-            let p = if u.len() == 1 { self.letter(u[0]) } else { self.shaped(&u) };
+            let (p, w) = if let Source::Windows(_) = source { self.drawn(c) } else { self.alone(c, face) };
             if split || parts.is_empty() {
                 parts.push((p, x));
             } else {
@@ -197,7 +238,7 @@ impl Fonts {
                     Seg::Curve(a, b, c) => Seg::Curve(go(a), go(b), go(c)),
                 }));
             }
-            x += self.width(&u);
+            x += w;
         }
         Outline { parts, advance: x }
     }
@@ -322,9 +363,6 @@ impl Drop for Fonts {
     fn drop(&mut self) {
         unsafe {
             let _ = DeleteDC(self.dc);
-            for m in &self.mem {
-                let _ = RemoveFontMemResourceEx(*m);
-            }
         }
     }
 }

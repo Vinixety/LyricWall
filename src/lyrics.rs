@@ -5,6 +5,8 @@
 //! when present; otherwise they are estimated from syllable counts.
 
 use crate::find::{first_artist, simple_title};
+use crate::pictures::{odd, plain};
+use crate::share::Record;
 use crate::unison::Credit;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -55,6 +57,8 @@ pub struct Song {
     pub raw: Vec<String>,
     /// Who has to be named when these lyrics are shown.
     pub credit: Option<Credit>,
+    /// The entry at LRCLIB that they came from.
+    pub record: Option<Record>,
 }
 
 pub(crate) struct RawLine {
@@ -76,6 +80,11 @@ fn stamp(s: &str) -> Option<f64> {
 }
 
 pub fn parse_lrc(src: &str, duration: f64) -> Option<Song> {
+    build(lrc_lines(src), duration)
+}
+
+/// All lines with their times, also empty ones.
+pub(crate) fn lrc_lines(src: &str) -> Vec<RawLine> {
     let mut raw = Vec::new();
     let mut offset = 0.0;
     for l in src.lines() {
@@ -111,7 +120,8 @@ pub fn parse_lrc(src: &str, duration: f64) -> Option<Song> {
             w.1 = (w.1 - offset).max(0.0);
         }
     }
-    build(raw, duration)
+    raw.sort_by(|a, b| a.start.total_cmp(&b.start));
+    raw
 }
 
 /// Lyrics without any times: spread over the song by the length of the lines.
@@ -383,10 +393,11 @@ pub fn tokens(line: &str) -> Vec<String> {
         if !t.chars().any(|c| c.is_alphanumeric() || c == '&') {
             continue;
         }
+        let t: String = t.chars().filter(|c| !odd(*c)).collect();
         if t.chars().any(is_cjk) {
-            out.extend(split_cjk(t));
+            out.extend(split_cjk(&t));
         } else {
-            out.push(t.to_string());
+            out.push(t);
         }
     }
     out
@@ -432,7 +443,9 @@ const REST: f64 = 6.0;
 /// nobody sings. Without lyrics that is the whole song.
 pub fn with_title(song: Option<&Song>, title: &str, artist: &str, duration: f64) -> Song {
     let mut s = song.cloned().unwrap_or_default();
-    let tidy = |t: String| Line { words: tokens(&t).into_iter().map(|text| Word { text, start: 0.0, end: 0.0, more: vec![] }).collect() }.text();
+    // An emoji on its own stays: it may be all there is.
+    let parts = |w: &str| if w.chars().all(odd) { vec![w.to_string()] } else { tokens(w) };
+    let tidy = |t: String| Line { words: plain(&t).split(' ').flat_map(parts).filter(|t| !t.is_empty()).map(|text| Word { text, start: 0.0, end: 0.0, more: vec![] }).collect() }.text();
     s.title = [simple_title(title), first_artist(artist)].into_iter().map(tidy).filter(|t| !t.is_empty()).collect();
     s.breaks = breaks(&s.lines, duration, if s.credit.is_some() { 1.5 } else { 3.0 });
     if let (Some(c), 2) = (&s.credit, s.title.len()) {

@@ -2,7 +2,8 @@
 //!
 //! Every search contains the song title and/or artist and nothing else.
 
-use crate::lyrics::{parse_lrc, parse_lyricsfile, untimed, Song};
+use crate::lyrics::{lrc_lines, parse_lrc, parse_lyricsfile, untimed, Song};
+use crate::share::Record;
 
 /// One search on LRCLIB.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,7 +88,10 @@ pub fn pick<S: AsRef<str>>(replies: &[S], title: &str, artist: &str, duration: f
             }
             let Some(song) = found else { continue };
             if best.as_ref().is_none_or(|b| (fit, score) < (b.0, b.1)) {
-                best = Some((fit, score, song));
+                let lines = text("syncedLyrics").map(lrc_lines).unwrap_or_default().into_iter().map(|l| (l.start, l.text)).collect();
+                let is = |k: &str| hit[k].as_str().unwrap_or("").to_string();
+                let record = Record { title: is("trackName"), artist: is("artistName"), album: is("albumName"), duration: d, plain: text("plainLyrics").map(str::to_string), lines };
+                best = Some((fit, score, Song { record: Some(record), ..song }));
             }
         }
     }

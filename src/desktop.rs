@@ -6,6 +6,7 @@
 //!  * Windows 11 24H2 and later: both live inside "Progman", and we become a
 //!    layered sibling directly under the icons and above the WorkerW.
 
+use std::sync::mpsc::{channel, Receiver, Sender};
 use windows::core::{w, BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -145,6 +146,41 @@ pub struct AppWindow {
     pub maximised: bool,
     /// Program file name, such as "chrome.exe".
     pub exe: String,
+}
+
+/// Looks at the open windows in its own thread, because Windows sometimes takes a while
+/// to answer and the picture must not wait for that.
+pub struct Lookout {
+    ask: Sender<()>,
+    found: Receiver<Vec<AppWindow>>,
+}
+
+impl Default for Lookout {
+    fn default() -> Self {
+        let (ask, asked) = channel::<()>();
+        let (tx, found) = channel();
+        std::thread::spawn(move || {
+            crate::steady("windows", || {
+                while asked.recv().is_ok() {
+                    while asked.try_recv().is_ok() {}
+                    if tx.send(apps()).is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        Lookout { ask, found }
+    }
+}
+
+impl Lookout {
+    pub fn ask(&self) {
+        let _ = self.ask.send(());
+    }
+    /// The newest answer, if there is a new one.
+    pub fn answer(&self) -> Option<Vec<AppWindow>> {
+        self.found.try_iter().last()
+    }
 }
 
 /// Every open app window: roughly what Alt+Tab lists, minus minimised ones.

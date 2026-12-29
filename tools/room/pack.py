@@ -38,10 +38,11 @@ for v in ("wide", "tall"):
         out[c] = mask[c]
         return out
 
-    # The stand without a cover.
+    # The stand without a cover, with all of the light that the cover holds back. The
+    # outermost 1/14 on each side is blended into the picture.
     bare = load(v, "bare").convert("RGB")
-    d = np.abs(soft(bare, 6) - soft(plate, 6)).max(2) > 3.0
-    b = box(only(d, *((0.05, 0.2, 0.345, 0.82) if v == "wide" else (0.0, 0.25, 0.66, 0.70))), 40, size)
+    b = (0.15, 0.28, 0.45, 0.86) if v == "wide" else (0.0, 0.37, 0.72, 0.82)
+    b = tuple(int(x * n) // 4 * 4 for x, n in zip(b, size * 2))
     bare.crop(b).save(f"{dst}/{v}_bare.jpg", quality=90, subsampling=0, optimize=True)
     say("bare", b)
 

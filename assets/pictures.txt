@@ -1,11 +1,9 @@
-❤ heart hearts love loved lover lovers loving corazón corazon amor cœur coeur amour herz liebe сърце сърцето сърца любов обичам
+♥ heart hearts love loved lover lovers loving corazón corazon amor cœur coeur amour herz liebe сърце сърцето сърца любов обичам
 💔 heartbreak heartbroken heartache
 🔥 fire fires burn burns burning burned burnin flame flames blaze fuego feu feuer огън огъня пожар
 ⭐ star stars estrella estrellas étoile étoiles stern sterne звезда звезди
-🌠 meteor comet wish wishes wishing
 🌙 moon moonlight luna lune mond midnight луна луната
 ☀ sun sunshine sunlight sunny summer soleil sonne verano слънце слънцето
-🌅 sunrise sunset dawn horizon
 🌧 rain raining rainy lluvia pluie regen дъжд дъжда
 ⛈ thunder thunderstorm storm storms stormy tormenta
 ⚡ lightning electric electricity shock energy
@@ -32,14 +30,11 @@
 💎 diamond diamonds jewel jewels gem gems диамант диаманти
 💍 ring wedding marry married bride
 💰 money cash bag bags rich dinero argent geld paid пари парите кеш
-💵 dollar dollars bills bucks
-💳 card cards credit
 🏆 trophy win winner winners winning won champion champions
 🥇 gold golden medal oro злато златен
 🎵 song songs music melody canción musique musik tune музика музиката
 🎤 mic microphone sing sings singing singer sang cantar chanter
 🎸 guitar guitars
-🎹 piano
 🥁 drum drums
 🎧 headphones
 📻 radio радио
@@ -59,7 +54,7 @@
 🍎 apple apples
 🍋 lemon lemons lemonade
 🍕 pizza
-🚗 car cars drive drives driving driver drivin ride riding ridin coche carro voiture auto кола колата
+🚗 car cars drive drives driving driver drivin ride riding ridin coche carro voiture auto кола колата highway highways road roads street streets calle route път пътя
 🚕 taxi cab
 🚚 truck trucks
 🏍 motorcycle motorbike
@@ -68,35 +63,27 @@
 ✈ plane planes airplane fly flying flight flights fliegen volar voler самолет
 🚀 rocket rockets spaceship ракета
 ⛵ boat boats sail sailing ship ships лодка кораб
-🛣 highway highways road roads street streets calle route път пътя
-🌉 bridge bridges
 🏙 city cities town ciudad ville stadt skyline град града
 🏠 house houses home casa maison haus дом дома вкъщи къща
 🏰 castle castles palace
-🚪 door doors puerta врата вратата
 🔑 key keys ключ ключове
 🔒 lock locked
 🪞 mirror mirrors
 🛏 bed beds cama
-🪟 window windows
 🕯 candle candles
 💡 light lights bulb luz lumière licht idea
 🔦 flashlight
-📱 phone phones texting text телефон телефона
 ☎ call calls calling called telephone
 💌 letter letters
 📖 book books story stories page pages
 📷 camera photo photos picture pictures
 📺 tv television
 💻 computer
-🎬 movie movies film
 🎮 game games
 🎲 dice gamble luck lucky
-🃏 joker
 ⏰ clock alarm
 ⌛ hourglass forever eternity
 ⌚ watch rolex
-📅 calendar
 🔫 gun guns shoot shooting shot shots
 💣 bomb bombs boom explode бомба
 🔪 knife knives blade blades
@@ -158,11 +145,21 @@
 🌪 tornado hurricane tempest
 ☂ umbrella
 🧊 iceberg
-🌌 galaxy space universe sky night nights tonight noche nuit nacht нощ нощта нощи
 👽 alien aliens
 🤖 robot robots machine
 🧨 dynamite
 🎯 target aim
 🪩 disco
-🪐 saturn planets
+🪐 saturn planets galaxy space universe
 👤 person people somebody someone
+☄ meteor comet wish wishes wishing
+🌞 sunrise sunset dawn horizon
+💸 dollar dollars bills bucks
+♠ card cards credit
+🏡 door doors puerta врата вратата window windows
+📞 phone phones texting text телефон телефона
+🤡 joker
+🎶 piano
+🍿 movie movies film
+✨ sky sparkle sparkles glitter magic
+🌜 night nights tonight noche nuit nacht нощ нощта нощи

@@ -21,12 +21,17 @@ pub struct Clock {
     playing: bool,
     duration: f64,
     last: Option<(f64, i64)>,
-    /// Leftover small error, bled off gradually so words never visibly jump.
+    /// Leftover small error, bled off gradually so words never visibly jump, and how long
+    /// that takes.
     slew: f64,
+    over: f64,
 }
 
 const SLEW_SECONDS: f64 = 1.5;
-const JUMP: f64 = 0.30;
+/// Bigger errors are not corrected gradually: somebody moved the song.
+const JUMP: f64 = 0.9;
+/// Meanwhile the lyrics run at most this much faster or slower.
+const BEND: f64 = 0.35;
 
 impl Clock {
     pub fn playing(&self) -> bool {
@@ -38,7 +43,13 @@ impl Clock {
             return self.base_pos;
         }
         let el = (now - self.base_at).max(0.0);
-        let p = self.base_pos + el + self.slew * (el / SLEW_SECONDS).min(1.0);
+        let p = self.base_pos + el + self.slew * (el / self.over.max(SLEW_SECONDS)).min(1.0);
+        if self.duration > 0.0 { p.min(self.duration) } else { p }
+    }
+
+    /// The same without going easy on the eyes: what we believe right now.
+    pub fn exact(&self, now: f64) -> f64 {
+        let p = self.base_pos + if self.playing { (now - self.base_at).max(0.0) + self.slew } else { 0.0 };
         if self.duration > 0.0 { p.min(self.duration) } else { p }
     }
 
@@ -76,7 +87,7 @@ impl Clock {
             let err = target - est;
             if r.playing && !resumed && err.abs() < JUMP {
                 self.set(est, now);
-                self.slew = err;
+                (self.slew, self.over) = (err, err.abs() / BEND);
             } else if paused && err.abs() < JUMP {
                 self.set(est, now);
             } else {
@@ -163,17 +174,23 @@ mod tests {
         c.update(rep(95.1, 10.0, true), 10.0);
         near(c.position(10.0), 95.0); // no visible jump
         near(c.position(12.0), 97.1); // but corrected soon after
+        near(c.exact(10.0), 95.1);
+        c.update(rep(105.8, 20.0, true), 20.0);
+        near(c.position(20.0), 105.1);
+        near(c.position(23.0), 108.8);
+        c.update(rep(120.0, 30.0, true), 30.0);
+        near(c.position(30.0), 120.0); // somebody moved the song
     }
 
     #[test]
     fn slew_never_runs_backwards() {
         let mut c = Clock::default();
         c.new_track(rep(0.0, 0.0, true), 0.0);
-        c.update(rep(4.75, 5.0, true), 5.0);
+        c.update(rep(4.2, 5.0, true), 5.0);
         let mut last = c.position(5.0);
         for i in 1..200 {
             let p = c.position(5.0 + i as f64 / 60.0);
-            assert!(p >= last);
+            assert!(p >= last + 0.64 / 60.0);
             last = p;
         }
     }

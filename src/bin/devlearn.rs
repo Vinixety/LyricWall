@@ -6,14 +6,19 @@
 use lyricwall::learn::{Live, Pace, Pupil, Task};
 use lyricwall::lyrics::parse_lrc;
 use lyricwall::styles::LEAD;
+use lyricwall::timing::Kind;
 use std::sync::Arc;
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let _ = lyricwall::LOGGER.set(Box::new(|s| eprintln!("{s}")));
     let duration: f64 = a[4].parse().unwrap();
-    let song = Arc::new(parse_lrc(&std::fs::read_to_string(&a[2]).unwrap(), duration).unwrap());
+    let mut song = parse_lrc(&std::fs::read_to_string(&a[2]).unwrap(), duration).unwrap();
+    song.record = Some(lyricwall::share::Record { duration, ..Default::default() });
+    let song = Arc::new(song);
     let sound: Vec<f32> = std::fs::read(&a[1]).unwrap().chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
+    // Looks differ in how early something has to begin before a word.
+    let early: f64 = std::env::var("EARLY").map_or(0.12, |v| v.parse().unwrap());
     let live = Arc::new(Live::default());
     let mut pupil = Pupil::new(live.clone());
     let task = Task { song: song.clone(), title: "T".into(), artist: "A".into(), duration, near: a[3] == "near", known: false };
@@ -32,13 +37,17 @@ fn main() {
         let t0 = std::time::Instant::now();
         while (heard + 441) as f64 / 44100.0 + 0.010 <= t && heard + 441 <= sound.len() {
             if let Some(h) = pupil.hear(&sound[heard..heard + 441], heard as f64 / 44100.0) {
-                learned = h.solve();
+                learned = h.solve().map(|l| {
+                    eprintln!("sure {}", l.sure);
+                    l.song
+                });
             }
             heard += 441;
         }
         worked += t0.elapsed();
         let at = pace.step(&live, 2 - (f < 60) as u64, t, 0.0, 1.0 / 60.0);
-        while n < words.len() && at >= words[n] - LEAD {
+        let place = |w: f64| if pace.timing.active() { pace.timing.at(w, Kind::Start, early) } else { w };
+        while n < words.len() && at >= place(words[n]) - LEAD {
             shown[n] = t + LEAD;
             n += 1;
         }

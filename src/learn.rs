@@ -1,5 +1,5 @@
 //! Learns when the words of a song are sung. The first time a song plays, `Pupil`
-//! listens along: `Live` knows which words have begun, and `Pace` makes the lyrics wait
+//! listens along: `Live` knows which words have begun, and `Pace` makes the words wait
 //! for the singer. Afterwards the exact time of every word is worked out and remembered
 //! in a small text file, so that the song is right from its first second the next time.
 //! What is remembered are words and times, never sound.
@@ -7,8 +7,10 @@
 use crate::ears::{Ears, RATE, STEP};
 use crate::find::file_name;
 use crate::follow::{align, Follower, Heard, Script};
-use crate::lyrics::{parse_lyricsfile, Song};
+use crate::lyrics::{parse_lyricsfile, Line, Song};
+use crate::share;
 use crate::styles::LEAD;
+use crate::timing::Timing;
 use crate::unison::Credit;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,18 +34,20 @@ impl Live {
     }
 }
 
-/// The time by which the lyrics are drawn. It stands still just before a word that is not
-/// sung yet, and catches up quickly when the singer is ahead. Lyrics whose times are exact
-/// are only moved as a whole, slowly, when the player's clock turns out to be off.
+/// The time by which the lyrics are drawn, and when each word is really shown. Lyrics
+/// whose times are exact are only moved as a whole, slowly, when the player's clock turns
+/// out to be off.
 #[derive(Default)]
 pub struct Pace {
     song_id: u64,
     last: f64,
-    at: f64,
-    /// How far the singer is behind the written times.
-    behind: f64,
-    shown: usize,
+    /// How far the player's clock is ahead of the singer.
+    ahead: f64,
+    pub timing: Timing,
 }
+
+/// So long the last moments before a word take once it is sung (see timing.rs).
+const CATCH_UP: f64 = 0.03;
 
 /// The player's clock is only corrected if it is off by more than this. Less may just be
 /// how a singer pronounces the words.
@@ -56,45 +60,33 @@ impl Pace {
         let (pos, late) = (real + offset.max(0.0), offset.min(0.0));
         let moved = pos - self.last;
         self.last = pos;
-        let jump = !(-0.3..0.7).contains(&moved);
-        let mut l = live.lock();
-        if let Some(f) = l.as_ref().filter(|n| n.song_id == song_id && n.exact).map(|n| &n.follower) {
-            if song_id != self.song_id {
-                *self = Pace { song_id, last: pos, ..Default::default() };
-            }
-            let lag = f.lag().map_or(self.behind, |l| if l.0.abs() < LEAST { 0.0 } else { l.0 });
-            self.behind += (lag - self.behind).clamp(-0.12 * dt, 0.12 * dt);
-            self.at = pos - self.behind;
-            return self.at + late;
+        let new = song_id != self.song_id;
+        if new {
+            *self = Pace { song_id, last: pos, ..Default::default() };
         }
-        if song_id != self.song_id || jump {
-            *self = Pace { song_id, last: pos, at: pos, ..Default::default() };
+        let mut l = live.lock();
+        let now = l.as_mut().filter(|n| n.song_id == song_id);
+        let Some(Now { exact, follower: f, .. }) = now else {
+            self.timing = Timing::default();
             return pos + late;
+        };
+        if *exact {
+            let lag = f.lag().map_or(self.ahead, |l| if l.0.abs() < LEAST { 0.0 } else { l.0 });
+            self.ahead += (lag - self.ahead).clamp(-0.12 * dt, 0.12 * dt);
+            return pos - self.ahead + late;
+        }
+        if !(-0.3..0.7).contains(&moved) || !self.timing.active() {
+            self.timing = Timing::new(&f.script().expected, pos);
         }
         // Only while there is something fresh to go by.
-        let f = l.as_mut().filter(|n| n.song_id == song_id && (0.0..0.6).contains(&(real - n.follower.heard_until()))).map(|n| &mut n.follower);
-        let goal = match f {
-            Some(f) => {
-                // A word needs a moment to appear, so decide that much earlier.
-                f.show(pos + LEAD);
-                let e = &f.script().expected;
-                if f.shown != self.shown {
-                    self.shown = f.shown;
-                    self.behind = f.shown.checked_sub(1).map_or(0.0, |w| pos + LEAD - e[w]);
-                }
-                let hold = e.get(f.shown).map_or(f64::MAX, |next| next - LEAD - 0.01);
-                (pos - self.behind).min(hold)
-            }
-            None => {
-                self.behind *= (-dt / 0.8).exp();
-                pos - self.behind
-            }
-        };
-        let gap = goal - self.at;
-        if gap > 0.0 {
-            self.at += gap.min(dt * (1.0 + 20.0 * gap).min(20.0));
-        }
-        self.at + late
+        let fresh = (0.0..0.6).contains(&(real - f.heard_until()));
+        let sung = fresh.then(|| {
+            // A word needs a moment to appear, so decide that much earlier.
+            f.show(pos + LEAD + CATCH_UP);
+            f.shown
+        });
+        self.timing.step(pos, dt, sung);
+        pos + late
     }
 }
 
@@ -129,6 +121,13 @@ const ENOUGH: f64 = 0.97;
 const FITS: f32 = 1.1;
 /// Less than this heard for every written sound is only noise.
 const CLEAR: f32 = 0.02;
+
+/// Times are only given to others if the lyrics fit at least this well, if the singing was
+/// heard this clearly, and if the lines begin about where they did before: usually within
+/// this many seconds, and nearly none somewhere else. On 20 songs the net had never heard
+/// this let 13 pass, with 83 to 98 % of their words in the right place, and held back
+/// every one below that.
+const SURE: (f32, f32, f64, f64) = (1.3, 0.06, 0.15, 0.03);
 
 /// So many words are enough to know how right the player's clock is.
 const CERTAIN: usize = 30;
@@ -259,10 +258,20 @@ impl Pupil {
     }
 }
 
+/// What came out of it.
+pub struct Learned {
+    pub song: Song,
+    /// These times are good enough for everybody else, and nobody has made any before.
+    pub sure: bool,
+    /// By how much all lines moved. It may be the player's clock on this computer, so it
+    /// stays here.
+    pub shift: f64,
+}
+
 impl Homework {
     /// Works out the times. `None` if these lyrics are not what was sung, or if it was
     /// not possible to tell. Takes about a third of a second.
-    pub fn solve(&self) -> Option<Song> {
+    pub fn solve(&self) -> Option<Learned> {
         // Lines at the very end that were not heard any more keep their written times.
         let all = &self.script;
         let script = if self.task.near { all.until(self.heard.end())? } else { all.clone() };
@@ -271,7 +280,22 @@ impl Homework {
         if found.fit < FITS || found.clear < CLEAR || script.words() < 12 {
             return None;
         }
-        self.timed(script.words(), &found.words)
+        let song = self.timed(script.words(), &found.words)?;
+        // How much the lines have moved, apart from all of them being early or late.
+        let begin = |s: &Song| s.lines.iter().filter_map(|l| Some(l.words.first()?.start)).collect::<Vec<_>>();
+        let mut moved: Vec<f64> = begin(&song).iter().zip(begin(&self.task.song)).map(|(a, b)| a - b).collect();
+        moved.sort_by(f64::total_cmp);
+        let shift = moved[moved.len() / 2];
+        moved.iter_mut().for_each(|d| *d = (*d - shift).abs());
+        moved.sort_by(f64::total_cmp);
+        let usual = moved[moved.len() / 2];
+        let lost = moved.iter().filter(|d| **d > 0.6).count() as f64 / moved.len() as f64;
+        crate::log(&format!("learning: the lines moved by {shift:.2} s, and {usual:.2} s from each other, {:.0} % by a lot", lost * 100.0));
+        let old = &self.task.song;
+        let same_length = old.record.as_ref().is_some_and(|r| (r.duration - self.task.duration).abs() <= 2.0);
+        let sure = self.task.near && !old.word_synced && old.credit.is_none() && same_length && shift.abs() < 1.0 && script.words() == all.words()
+            && found.fit >= SURE.0 && found.clear >= SURE.1 && usual <= SURE.2 && lost <= SURE.3;
+        Some(Learned { song, sure, shift })
     }
 
     /// The song with these times for its first `heard` words.
@@ -307,6 +331,16 @@ impl Homework {
         }
         song.word_synced = true;
         Some(song)
+    }
+
+    /// What to send to LRCLIB, unless this song was sent before.
+    pub fn message(&self, dir: &Path, l: &Learned) -> Option<String> {
+        (l.sure && !self.mark(dir).exists()).then(|| share::message(&l.song, l.shift)).flatten()
+    }
+
+    /// This file stands for a song that was sent.
+    pub fn mark(&self, dir: &Path) -> PathBuf {
+        path(dir, &self.task.title, &self.task.artist).with_extension("shared")
     }
 
     pub fn save(&self, dir: &Path, song: &Song) -> std::io::Result<()> {
@@ -364,7 +398,7 @@ pub fn remembered(dir: &Path, title: &str, artist: &str, duration: f64) -> Optio
 }
 
 /// The words of a line as pieces that put together give exactly the line.
-fn pieces(line: &str, words: &[String]) -> Option<Vec<String>> {
+pub(crate) fn pieces(line: &str, words: &[String]) -> Option<Vec<String>> {
     let mut cuts = Vec::new();
     let mut at = 0;
     for w in words {
@@ -380,8 +414,6 @@ fn pieces(line: &str, words: &[String]) -> Option<Vec<String>> {
 
 /// The same format that LRCLIB uses for lyrics with a time for every word.
 fn write(song: &Song, title: &str, artist: &str, duration: f64) -> String {
-    let quote = |s: &str| serde_json::to_string(s).unwrap_or_default();
-    let ms = |t: f64| (t * 1000.0).round().max(0.0) as u64;
     let mut o = format!(
         "version: '1.0'\nmetadata:\n  title: {}\n  artist: {}\n  duration_ms: {}\n  instrumental: false\n",
         quote(title), quote(artist), ms(duration)
@@ -391,7 +423,6 @@ fn write(song: &Song, title: &str, artist: &str, duration: f64) -> String {
     }
     o += "lines:\n";
     for (n, l) in song.lines.iter().enumerate() {
-        let (Some(a), Some(b)) = (l.words.first(), l.words.last()) else { continue };
         let words: Vec<String> = l.words.iter().map(|w| w.text.clone()).collect();
         let shown = l.text();
         let exact = song.raw.get(n).and_then(|raw| Some((raw.clone(), pieces(raw, &words)?)));
@@ -399,10 +430,25 @@ fn write(song: &Song, title: &str, artist: &str, duration: f64) -> String {
         if parts.is_empty() {
             continue;
         }
-        o += &format!("- text: {}\n  start_ms: {}\n  end_ms: {}\n  words:\n", quote(&text), ms(a.start), ms(b.end));
-        for (w, p) in l.words.iter().zip(&parts) {
-            o += &format!("  - text: {}\n    start_ms: {}\n", quote(p), ms(w.start));
-        }
+        o += &entry(l, &text, &parts);
+    }
+    o
+}
+
+pub(crate) fn quote(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_default()
+}
+
+pub(crate) fn ms(t: f64) -> u64 {
+    (t * 1000.0).round().max(0.0) as u64
+}
+
+/// One line of such a file. `parts` = the words exactly as they are written.
+pub(crate) fn entry(l: &Line, text: &str, parts: &[String]) -> String {
+    let (start, end) = (l.words.first().map_or(0.0, |w| w.start), l.words.last().map_or(0.0, |w| w.end));
+    let mut o = format!("- text: {}\n  start_ms: {}\n  end_ms: {}\n  words:\n", quote(text), ms(start), ms(end));
+    for (w, p) in l.words.iter().zip(parts) {
+        o += &format!("  - text: {}\n    start_ms: {}\n", quote(p), ms(w.start));
     }
     o
 }
@@ -523,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lyrics_wait_and_never_run_backwards() {
+    fn the_words_wait_but_the_picture_does_not() {
         // Nobody sings: every word waits as long as it may, then comes anyway.
         let s = Arc::new(parse_lrc("[00:01.00]one two three\n[00:04.00]four five", 10.0).unwrap());
         let live = Arc::new(Live::default());
@@ -533,18 +579,19 @@ mod tests {
         // Soft hiss, loud enough to be listened to.
         let mut x = 1u32;
         let hiss: Vec<f32> = (0..RATE * 10).map(|_| { x = x.wrapping_mul(1_103_515_245).wrapping_add(12345); ((x >> 16) as f32 / 65536.0 - 0.5) * 0.01 }).collect();
-        let (mut pace, mut last, frame) = (Pace::default(), 0.0, RATE / 60);
+        let (mut pace, mut last, frame) = (Pace::default(), 0, RATE / 60);
         let words: Vec<f64> = s.lines.iter().flat_map(|l| &l.words).map(|w| w.start).collect();
         let mut waited = false;
         for (i, c) in hiss.chunks_exact(frame).enumerate() {
             let t = i as f64 / 60.0;
             assert!(pupil.hear(c, t).is_none_or(|h| h.solve().is_none()));
             let at = pace.step(&live, 1, t, 0.0, 1.0 / 60.0);
-            assert!(at >= last, "{at} after {last}");
-            last = at;
-            waited |= t - at > 0.2;
-            let due = words.iter().filter(|w| **w + 0.8 < t).count();
-            assert!(words.iter().take(due).all(|w| at >= w - LEAD), "still waiting at {t}");
+            assert!((at - t).abs() < 1e-9, "the picture stands still at {t}");
+            let shown = pace.timing.count();
+            assert!(shown >= last);
+            last = shown;
+            waited |= words.iter().filter(|w| **w + 0.2 < t).count() > shown;
+            assert!(shown >= words.iter().filter(|w| **w + 0.8 < t).count(), "still waiting at {t}");
         }
         assert!(waited);
     }
