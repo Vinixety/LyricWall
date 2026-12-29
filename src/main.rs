@@ -18,19 +18,23 @@ mod app {
     use lyricwall::scene::Style;
     use lyricwall::state::{now, Lyrics, Prefs, Screen, Shared};
     use lyricwall::styles::{seed, Show};
-    use lyricwall::theme::Taste;
+    use lyricwall::theme::{bytes, Taste};
     use lyricwall::install::{Outcome, Place};
-    use lyricwall::{learn, listen, log, lyrics, media, painter, still, tapwin, update};
+    use lyricwall::panel::{Act, Button, Facts};
+    use lyricwall::{find, learn, listen, log, lyrics, media, painter, still, tapwin, update, window};
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::io::Write;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows::Win32::System::LibraryLoader::*;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
     use windows::Win32::System::Registry::*;
     use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
     use windows::Win32::System::Threading::*;
@@ -44,32 +48,13 @@ mod app {
     const WM_STOPPED: u32 = WM_APP + 3;
     /// Looking for a new version has ended. 1 = tell the user how.
     const WM_UPDATE: u32 = WM_APP + 4;
+    /// LyricWall was started once more: open the window. Answers 1.
+    const WM_OPEN: u32 = WM_APP + 5;
     const T_HEALTH: usize = 1;
     const T_LAYOUT: usize = 2;
     const T_QUIT: usize = 3;
     const T_QUIET: usize = 4;
     const KEY_STUDY: i32 = 1;
-
-    const M_ALL: usize = 10;
-    const M_EARLIER: usize = 20;
-    const M_LATER: usize = 21;
-    const M_ZERO: usize = 22;
-    const M_TAP: usize = 23;
-    const M_AGAIN: usize = 25;
-    /// Links to who made the lyrics.
-    const M_THANKS: usize = 26;
-    const M_GUESS: usize = 24;
-    const M_AUTOSTART: usize = 30;
-    const M_LOG: usize = 31;
-    const M_FOLDER: usize = 32;
-    const M_STUDY: usize = 33;
-    const M_HEAR: usize = 34;
-    const M_UPDATE: usize = 35;
-    const M_CHECK: usize = 36;
-    const M_SHARE: usize = 37;
-    const M_QUIT: usize = 40;
-    /// One entry per style follows.
-    const M_STYLE: usize = 100;
 
     struct App {
         shared: Arc<Shared>,
@@ -85,6 +70,8 @@ mod app {
 
     /// How the last look for a new version ended.
     static LOOKED: Mutex<Option<Result<Outcome, String>>> = Mutex::new(None);
+    /// The user clicked "Check for updates" and waits for an answer.
+    static ASKED: AtomicBool = AtomicBool::new(false);
     /// Start the version in LyricWall's folder once this one has stopped.
     /// 2 = the user asked for it and waits for an answer.
     static HAND_OVER: AtomicU32 = AtomicU32::new(0);
@@ -104,24 +91,6 @@ mod app {
         let d = base.join("LyricWall");
         let _ = std::fs::create_dir_all(&d);
         d
-    }
-
-    fn label(s: Style) -> &'static str {
-        match s {
-            Style::Pop => "Big pop words",
-            Style::Float => "Floating words",
-            Style::Tower => "Word tower",
-            Style::Playful => "Playful letters",
-            Style::Typed => "Typewriter and doodles",
-            Style::Wall => "Word wall",
-            Style::Spiral => "Spiral",
-            Style::Book => "Book page",
-            Style::Marker => "Marked paragraph",
-            Style::Loud => "Loud cards",
-            Style::Stack => "Stacked lines",
-            Style::Neon => "Neon sentences",
-            Style::Stars => "Constellations",
-        }
     }
 
     fn load() -> Prefs {
@@ -146,7 +115,7 @@ mod app {
     }
 
     /// The demo leaves the saved settings alone.
-    static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static DEMO: AtomicBool = AtomicBool::new(false);
 
     fn save(p: Prefs) {
         if DEMO.load(Relaxed) {
@@ -227,8 +196,17 @@ mod app {
     const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
     const NAME: PCWSTR = w!("LyricWall");
 
+    /// What Windows starts when the user signs in, if LyricWall is part of it.
+    fn started() -> Option<String> {
+        let (mut b, mut n) = ([0u16; 1024], 2048u32);
+        unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut c_void), Some(&mut n)).ok().ok()?;
+        }
+        Some(String::from_utf16_lossy(&b[..(n as usize / 2).min(1024)]).trim_end_matches('\0').to_string())
+    }
+
     fn autostart() -> bool {
-        unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None).is_ok() }
+        started().is_some()
     }
 
     /// The copy that Windows starts. It has a fixed place, so that the download can be
@@ -265,7 +243,7 @@ mod app {
         unsafe {
             if on {
                 let Some(p) = settle() else { return };
-                let v: Vec<u16> = format!("\"{}\"", p.display()).encode_utf16().chain([0]).collect();
+                let v: Vec<u16> = format!("\"{}\" --quiet", p.display()).encode_utf16().chain([0]).collect();
                 let r = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(v.as_ptr() as *const c_void), v.len() as u32 * 2);
                 log(&format!("start with Windows: on ({r:?})"));
             } else {
@@ -287,7 +265,8 @@ mod app {
                 p.start_set = true;
                 save(*p);
             }
-        } else if autostart() && !is_me(&home()) {
+        // Up to version 2.2 it was started without --quiet, which opens the window now.
+        } else if started().is_some_and(|s| !is_me(&home()) || !s.ends_with("--quiet")) {
             set_autostart(true);
         }
     }
@@ -297,12 +276,13 @@ mod app {
     /// An old download was opened although a newer version is installed: start that one.
     fn newer_at_home() -> bool {
         let p = Place(folder());
-        !is_me(&p.home()) && p.installed().is_some_and(|v| v > update::mine()) && std::process::Command::new(p.home()).spawn().is_ok()
+        !is_me(&p.home()) && p.installed().is_some_and(|v| v > update::mine()) && std::process::Command::new(p.home()).args(std::env::args_os().skip(1)).spawn().is_ok()
     }
 
     /// Once a day, or when asked, looks for a new version and puts it in place.
     fn look_for_update(main: HWND, asked: bool) {
-        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        ASKED.fetch_or(asked, Relaxed);
         if BUSY.swap(true, Relaxed) {
             return;
         }
@@ -310,13 +290,14 @@ mod app {
         std::thread::spawn(move || {
             let p = Place(folder());
             let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            if asked || p.due(unix) {
+            if ASKED.load(Relaxed) || p.due(unix) {
                 let r = p.check();
                 match &r {
                     Err(e) => log(&format!("update: {e}")),
                     Ok(_) => p.looked(unix),
                 }
                 *LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                let asked = ASKED.swap(false, Relaxed);
                 unsafe {
                     let _ = PostMessageW(Some(HWND(main as *mut _)), WM_UPDATE, WPARAM(asked as usize), LPARAM(0));
                 }
@@ -329,7 +310,7 @@ mod app {
     fn change_over(main: HWND, at_once: bool) {
         let quiet = with(|a| {
             let s = a.shared.lock();
-            !s.active && !s.visible
+            !s.active && !s.visible && !window::is_open()
         });
         if at_once || quiet == Some(true) {
             HAND_OVER.store(1 + at_once as u32, Relaxed);
@@ -337,9 +318,18 @@ mod app {
         }
     }
 
-    /// Another LyricWall is running. If it is a different file, probably an older
-    /// version, ask it to quit and wait until it has.
-    unsafe fn take_over() -> bool {
+    /// What became of the LyricWall that was already running.
+    enum Other {
+        /// It has quit, so this one can go on.
+        Gone,
+        /// It is the same version. Its (hidden) main window, and its process.
+        Same(HWND, u32),
+        Stuck,
+    }
+
+    /// Another LyricWall is running. If it is a different version, ask it to quit and wait
+    /// until it has.
+    unsafe fn take_over() -> Other {
         // It may still be starting itself, for example right after signing in.
         let mut found = None;
         for _ in 0..40 {
@@ -349,22 +339,24 @@ mod app {
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        let Some(other) = found else { return false };
+        let Some(other) = found else { return Other::Stuck };
         let mut pid = 0;
         GetWindowThreadProcessId(other, Some(&mut pid));
-        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) else { return Other::Stuck };
         let mut b = [0u16; 1024];
         let mut n = b.len() as u32;
         let read = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n).is_ok();
-        let theirs = String::from_utf16_lossy(&b[..if read { n as usize } else { 0 }]);
-        let same = std::env::current_exe().is_ok_and(|me| theirs.eq_ignore_ascii_case(&me.to_string_lossy()));
-        let mut gone = false;
-        if read && !same {
+        let theirs = PathBuf::from(String::from_utf16_lossy(&b[..if read { n as usize } else { 0 }]));
+        // The installed copy is just as good if it is this version.
+        let installed = Place(folder());
+        let copy = installed.installed() == Some(update::mine()) && theirs.to_string_lossy().eq_ignore_ascii_case(&installed.home().to_string_lossy());
+        let mut state = Other::Same(other, pid);
+        if read && !is_me(&theirs) && !copy {
             let _ = PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0));
-            gone = WaitForSingleObject(p, 8000) == WAIT_OBJECT_0;
+            state = if WaitForSingleObject(p, 8000) == WAIT_OBJECT_0 { Other::Gone } else { Other::Stuck };
         }
         let _ = CloseHandle(p);
-        gone
+        state
     }
 
     // ------------------------------------------------------------ wallpaper windows
@@ -490,111 +482,152 @@ mod app {
         }
     }
 
-    fn menu(main: HWND) {
-        let Some((prefs, song, status, tappable, learned, credit, key)) = with(|a| {
+    /// Answers something the user clicked: in the window, or next to the clock.
+    fn tell(main: HWND, text: &str) {
+        if !window::say(text) {
+            say(main, text);
+        }
+    }
+
+    // ------------------------------------------------------------ the window
+
+    fn open(main: HWND, note: &str) {
+        if let Some(shared) = with(|a| a.shared.clone()) {
+            window::open(window::Hooks { facts: Box::new(facts), act: Box::new(move |a| act(main, a)), shared }, note);
+        }
+    }
+
+    /// What the window shows.
+    fn facts() -> Option<Facts> {
+        let autostart = autostart();
+        with(|a| {
             let s = a.shared.lock();
-            let song = if !s.present {
-                "Waiting for Spotify".to_string()
-            } else {
-                format!("{} \u{2013} {}", s.title, s.artist)
-            };
             let paused = s.paused_by.as_ref().filter(|_| !s.active).map(|a| format!("Paused while {a} fills the screen"));
             let status = match s.lyrics {
                 _ if !s.present => "Play something to begin",
                 _ if paused.is_some() => paused.as_ref().unwrap(),
                 Lyrics::Idle | Lyrics::Searching => "Looking for lyrics\u{2026}",
-                Lyrics::WordSync => "Lyrics timed word by word",
-                Lyrics::Learned => "Words timed by listening to the song",
-                Lyrics::LineSync => "Lyrics timed line by line",
-                Lyrics::OtherVersion => "Lyrics from another version, timing may be off",
-                Lyrics::Guessed => "Lyrics without times, so the timing is a guess",
+                Lyrics::WordSync => "Words timed one by one",
+                Lyrics::Learned => "Words timed by listening",
+                Lyrics::LineSync => "Timed line by line",
+                Lyrics::OtherVersion => "From another version, timing may be off",
+                Lyrics::Guessed => "Lyrics without times, timing is a guess",
                 Lyrics::Untimed => "Only the words were found, without times",
-                Lyrics::Missing => "Nobody has added lyrics for this song yet",
+                Lyrics::Missing => "No lyrics yet. Copy some, then Paste lyrics",
                 Lyrics::Offline => "Could not reach the lyrics database",
             }
             .to_string();
-            let tappable = s.present && !s.lines.is_empty() && (cfg!(feature = "dev") || !DEMO.load(Relaxed));
-            (s.prefs, song, status, tappable, s.present && s.lyrics == Lyrics::Learned, s.song.credit.clone().filter(|_| s.present), a.key)
-        }) else {
-            return;
-        };
+            Facts {
+                prefs: s.prefs,
+                autostart,
+                title: if s.present { s.title.clone() } else { "Waiting for Spotify".into() },
+                artist: if s.present { s.artist.clone() } else { String::new() },
+                status,
+                present: s.present,
+                playing: s.clock.playing(),
+                credit: s.song.credit.as_ref().filter(|_| s.present).map(|c| c.name.clone()),
+                tappable: s.present && !s.lines.is_empty() && (cfg!(feature = "dev") || !DEMO.load(Relaxed)),
+                learned: s.present && s.lyrics == Lyrics::Learned,
+                key: a.key,
+                album: [bytes(s.palette.flow[0]), bytes(s.palette.trio[0])],
+                checking: ASKED.load(Relaxed),
+            }
+        })
+    }
+
+    /// Changes a setting and remembers it.
+    fn edit(f: impl FnOnce(&mut Prefs)) {
+        with(|a| {
+            let p = a.shared.edit(|s| {
+                f(&mut s.prefs);
+                s.prefs.offset = ((s.prefs.offset * 10.0).round() / 10.0).clamp(-10.0, 10.0);
+                s.prefs
+            });
+            save(p);
+        });
+    }
+
+    fn show_file(p: &std::path::Path) {
         unsafe {
-            let (Ok(m), Ok(looks), Ok(timing)) = (CreatePopupMenu(), CreatePopupMenu(), CreatePopupMenu()) else { return };
-            let put = |m: HMENU, id: usize, text: &str, f: MENU_ITEM_FLAGS| {
-                let _ = AppendMenuW(m, MF_STRING | f, id, &HSTRING::from(text));
-            };
-            let add = |id: usize, text: &str, f: MENU_ITEM_FLAGS| put(m, id, text, f);
-            let tick = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
-            let line = || {
-                let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-            };
-            let short: String = song.chars().take(60).collect::<String>().replace('&', "&&");
-            add(1, &short, MF_GRAYED);
-            add(2, &status.replace('&', "&&"), MF_GRAYED);
-            if let Some(c) = &credit {
-                add(M_THANKS, "Lyrics from Unison\u{2026}", MF_UNCHECKED);
-                if !c.name.is_empty() {
-                    add(M_THANKS + 1, &format!("submitted by {}\u{2026}", c.name.replace('&', "&&")), MF_UNCHECKED);
-                }
-            }
-            line();
-            add(M_STUDY, if key { "Study mode\tCtrl+Alt+S" } else { "Study mode" }, tick(prefs.study));
-            put(looks, M_ALL, "Everything (changes every few lines)", tick(prefs.show == Show::All));
-            let _ = AppendMenuW(looks, MF_SEPARATOR, 0, None);
-            for (i, st) in Style::ALL.into_iter().enumerate() {
-                put(looks, M_STYLE + i, label(st), tick(prefs.show == Show::Only(st)));
-            }
-            add(looks.0 as usize, "Look", MF_POPUP);
-            let add = |id: usize, text: &str, f: MENU_ITEM_FLAGS| put(timing, id, text, f);
-            add(M_EARLIER, "Lyrics 0.1 s earlier", MF_UNCHECKED);
-            add(M_LATER, "Lyrics 0.1 s later", MF_UNCHECKED);
-            if prefs.offset.abs() > 0.01 {
-                let dir = if prefs.offset > 0.0 { "earlier" } else { "later" };
-                add(M_ZERO, &format!("Reset timing (now {:.1} s {dir})", prefs.offset.abs()), MF_UNCHECKED);
-            }
-            add(M_TAP, "Time this song by tapping\u{2026}", if tappable { MF_UNCHECKED } else { MF_GRAYED });
-            add(M_AGAIN, "Learn this song's timing again", if learned { MF_UNCHECKED } else { MF_GRAYED });
-            add(M_GUESS, "Show lyrics that have no timing", tick(prefs.guess));
-            let add = |id: usize, text: &str, f: MENU_ITEM_FLAGS| put(m, id, text, f);
-            add(timing.0 as usize, "Timing", MF_POPUP);
-            line();
-            add(M_HEAR, "Follow Spotify's sound", tick(prefs.hear));
-            add(M_SHARE, "Share learned word times (public)", if prefs.hear { tick(prefs.share) } else { MF_GRAYED });
-            add(M_AUTOSTART, "Start with Windows", tick(autostart()));
-            add(M_UPDATE, "Update by itself", tick(prefs.update));
-            add(M_CHECK, &format!("Check for updates (this is {})", env!("CARGO_PKG_VERSION")), MF_UNCHECKED);
-            line();
-            add(M_FOLDER, "Add my own lyrics\u{2026}", MF_UNCHECKED);
-            add(M_LOG, "Open log", MF_UNCHECKED);
-            add(M_QUIT, "Quit", MF_UNCHECKED);
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            // Without this the menu would not close when clicking elsewhere.
-            let _ = SetForegroundWindow(main);
-            let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, main, None);
-            let _ = DestroyMenu(m);
-            command(main, c.0 as usize);
+            ShellExecuteW(None, w!("open"), &HSTRING::from(p.as_os_str()), None, None, SW_SHOWNORMAL);
         }
     }
 
-    fn command(main: HWND, id: usize) {
-        let edit = |f: &dyn Fn(&mut Prefs)| {
-            with(|a| {
-                let p = a.shared.edit(|s| {
-                    f(&mut s.prefs);
-                    s.prefs.offset = ((s.prefs.offset * 10.0).round() / 10.0).clamp(-10.0, 10.0);
-                    s.prefs
-                });
-                save(p);
+    /// The text that was copied last. Only read when "Paste lyrics" is clicked.
+    fn copied(main: HWND) -> Option<String> {
+        unsafe {
+            // Another app may have it open for a moment.
+            (0..10).find(|_| OpenClipboard(Some(main)).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(20)); false })?;
+            let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
+                let h = HGLOBAL(h.0);
+                let p = GlobalLock(h) as *const u16;
+                if p.is_null() {
+                    return None;
+                }
+                let all = std::slice::from_raw_parts(p, GlobalSize(h) / 2);
+                let t = String::from_utf16_lossy(&all[..all.iter().position(|c| *c == 0).unwrap_or(all.len())]);
+                let _ = GlobalUnlock(h);
+                Some(t)
             });
+            let _ = CloseClipboard();
+            text
+        }
+    }
+
+    /// Makes the copied text the lyrics of the song that is playing. Returns what to tell the user.
+    fn paste(main: HWND) -> String {
+        if DEMO.load(Relaxed) && !cfg!(feature = "dev") {
+            return "The demo keeps its own lyrics.".into();
+        }
+        let Some((title, artist)) = with(|a| {
+            let s = a.shared.lock();
+            s.present.then(|| (s.title.clone(), s.artist.clone()))
+        })
+        .flatten() else {
+            return "Play the song first, then paste its lyrics.".into();
         };
-        match id {
-            M_ALL => edit(&|p| p.show = Show::All),
-            _ if (M_STYLE..M_STYLE + Style::ALL.len()).contains(&id) => edit(&|p| p.show = Show::Only(Style::ALL[id - M_STYLE])),
-            M_EARLIER => edit(&|p| p.offset += 0.1),
-            M_LATER => edit(&|p| p.offset -= 0.1),
-            M_ZERO => edit(&|p| p.offset = 0.0),
-            M_TAP => {
+        let Some(text) = copied(main).and_then(|t| lyrics::pasted(&t)) else {
+            return "Copy the words of this song first, then click Paste lyrics.".into();
+        };
+        let d = folder().join("lyrics");
+        let file = d.join(find::file_name(&title, &artist));
+        // What was there before is kept under another name.
+        let save = || {
+            std::fs::create_dir_all(&d)?;
+            if file.exists() && std::fs::read(&file)? != text.as_bytes() {
+                let free = (1..).map(|n| file.with_extension(format!("old{n}"))).find(|f| !f.exists());
+                std::fs::rename(&file, free.unwrap_or_default())?;
+            }
+            std::fs::write(&file, &text)
+        };
+        if let Err(e) = save() {
+            log(&format!("lyrics could not be saved: {e}"));
+            return "The lyrics could not be saved.".into();
+        }
+        log(&format!("lyrics pasted for {artist} - {title}"));
+        with(|a| a.shared.edit(|s| s.reload += 1));
+        format!("These are now the lyrics of \u{201c}{title}\u{201d}.")
+    }
+
+    /// Does what was clicked in the window.
+    fn act(main: HWND, a: Act) {
+        match a {
+            Act::Prefs(p, true) => edit(|old| *old = Prefs { start_set: old.start_set, ..p }),
+            Act::Prefs(p, false) => {
+                with(|a| a.shared.edit(|s| s.prefs = Prefs { start_set: s.prefs.start_set, ..p }));
+            }
+            Act::Autostart(on) => set_autostart(on),
+            Act::Song(b) if DEMO.load(Relaxed) => {
+                with(|a| {
+                    a.shared.edit(|s| {
+                        let (position, playing) = (s.clock.position(now()), s.clock.playing());
+                        let position = if b == Button::Play { position } else { 0.0 };
+                        s.clock.update(Report { position, reported_at: Some(now()), stamp: (now() * 1e3) as i64, playing: playing != (b == Button::Play), duration: s.duration }, now());
+                    })
+                });
+            }
+            Act::Song(b) => media::press(b),
+            Act::Tap => {
                 if let Some(shared) = with(|a| a.shared.clone()) {
                     let s = shared.clone();
                     let seek: Box<dyn Fn(f64)> = if DEMO.load(Relaxed) {
@@ -610,7 +643,7 @@ mod app {
                     tapwin::open(&shared, folder().join("lyrics"), seek);
                 }
             }
-            M_AGAIN => {
+            Act::Again => {
                 with(|a| {
                     let (title, artist) = {
                         let s = a.shared.lock();
@@ -619,9 +652,10 @@ mod app {
                     learn::forget(&folder().join("times"), &title, &artist);
                     a.shared.edit(|s| s.reload += 1);
                 });
+                tell(main, "LyricWall listens to this song again and learns its timing.");
             }
-            M_THANKS | 27 => {
-                let to = with(|a| a.shared.lock().song.credit.clone()).flatten().map(|c| if id == M_THANKS { c.song } else { c.person });
+            Act::Thanks(person) => {
+                let to = with(|a| a.shared.lock().song.credit.clone()).flatten().map(|c| if person { c.person } else { c.song });
                 // Never open anything but Unison's own pages.
                 if let Some(to) = to.filter(|t| t.starts_with("https://unison.betterlyrics.org")) {
                     unsafe {
@@ -629,22 +663,47 @@ mod app {
                     }
                 }
             }
-            M_GUESS => edit(&|p| p.guess = !p.guess),
-            M_STUDY => edit(&|p| p.study = !p.study),
-            M_HEAR => edit(&|p| p.hear = !p.hear),
-            M_UPDATE => edit(&|p| p.update = !p.update),
-            M_SHARE => edit(&|p| p.share = !p.share),
-            M_CHECK => look_for_update(main, true),
-            M_FOLDER => unsafe {
+            Act::Check => look_for_update(main, true),
+            Act::Paste => {
+                let answer = paste(main);
+                tell(main, &answer);
+            }
+            Act::Own => {
                 let d = folder().join("lyrics");
                 let _ = std::fs::create_dir_all(&d);
-                ShellExecuteW(None, w!("open"), &HSTRING::from(d.as_os_str()), None, None, SW_SHOWNORMAL);
-            },
-            M_AUTOSTART => set_autostart(!autostart()),
-            M_LOG => unsafe {
-                ShellExecuteW(None, w!("open"), &HSTRING::from(folder().join("log.txt").as_os_str()), None, None, SW_SHOWNORMAL);
-            },
-            M_QUIT => quit(main),
+                show_file(&d);
+            }
+            Act::Log => show_file(&folder().join("log.txt")),
+            Act::Quit => {
+                window::close();
+                quit(main);
+            }
+            Act::Small | Act::Close => {}
+        }
+    }
+
+    /// Test hook: things to click, by number.
+    #[cfg(feature = "dev")]
+    fn poke(main: HWND, id: usize) {
+        match id {
+            10 => edit(|p| p.show = Show::All),
+            20 => edit(|p| p.offset += 0.1),
+            21 => edit(|p| p.offset -= 0.1),
+            22 => edit(|p| p.offset = 0.0),
+            23 => act(main, Act::Tap),
+            24 => edit(|p| p.guess = !p.guess),
+            25 => act(main, Act::Again),
+            26 => act(main, Act::Paste),
+            30 => act(main, Act::Autostart(!autostart())),
+            33 => edit(|p| p.study = !p.study),
+            34 => edit(|p| p.hear = !p.hear),
+            35 => edit(|p| p.update = !p.update),
+            36 => act(main, Act::Check),
+            37 => edit(|p| p.share = !p.share),
+            40 => act(main, Act::Quit),
+            50 => open(main, ""),
+            51 => window::close(),
+            _ if (100..100 + Style::ALL.len()).contains(&id) => edit(|p| p.show = Show::Only(Style::ALL[id - 100])),
             _ => {}
         }
     }
@@ -660,19 +719,23 @@ mod app {
         match m {
             WM_TRAY => {
                 if matches!(l.0 as u32 & 0xffff, WM_RBUTTONUP | WM_LBUTTONUP) {
-                    menu(h);
+                    open(h, "");
                 }
+            }
+            WM_OPEN => {
+                open(h, "");
+                return LRESULT(1);
             }
             WM_TIMER if w.0 == T_QUIT => PostQuitMessage(0),
             WM_STOPPED => PostQuitMessage(0),
-            WM_HOTKEY if w.0 as i32 == KEY_STUDY => command(h, M_STUDY),
+            WM_HOTKEY if w.0 as i32 == KEY_STUDY => edit(|p| p.study = !p.study),
             WM_UPDATE => {
                 let r = LOOKED.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let asked = w.0 == 1;
                 match r {
                     Some(Ok(Outcome::Ready(_))) => change_over(h, asked),
-                    Some(Ok(Outcome::Newest)) if asked => say(h, &format!("You have the newest version ({}).", env!("CARGO_PKG_VERSION"))),
-                    Some(Err(e)) if asked => say(h, &format!("Could not update: {e}.")),
+                    Some(Ok(Outcome::Newest)) if asked => tell(h, &format!("You have the newest version ({}).", env!("CARGO_PKG_VERSION"))),
+                    Some(Err(e)) if asked => tell(h, &format!("Could not update: {e}.")),
                     _ => {}
                 }
             }
@@ -719,9 +782,8 @@ mod app {
                 }
             }
             WM_CLOSE => quit(h),
-            // Test hook: menu commands without the menu.
             #[cfg(feature = "dev")]
-            WM_COMMAND => command(h, w.0),
+            WM_COMMAND => poke(h, w.0),
             _ => {
                 if m != 0 && m == TASKBAR_CREATED.load(Relaxed) {
                     log("Explorer restarted");
@@ -831,11 +893,27 @@ mod app {
                 one = CreateMutexW(None, false, w!("LyricWall.single"));
                 running = GetLastError() == ERROR_ALREADY_EXISTS;
             }
-            let replaced = running && take_over();
-            if running && !replaced {
-                MessageBoxW(None, w!("LyricWall is already running. Look for its icon near the clock."), w!("LyricWall"), MB_ICONINFORMATION);
-                return;
-            }
+            // Started by hand, not by Windows or by LyricWall itself.
+            let by_hand = !given("--quiet") && !updated && !again;
+            let replaced = match running.then(|| take_over()) {
+                None => false,
+                Some(Other::Gone) => true,
+                Some(Other::Same(..)) if !by_hand => return,
+                Some(Other::Same(main, pid)) => {
+                    // The one that runs opens its window.
+                    let _ = AllowSetForegroundWindow(pid);
+                    let mut answer = 0;
+                    SendMessageTimeoutW(main, WM_OPEN, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 5000, Some(&mut answer));
+                    if answer != 1 {
+                        MessageBoxW(None, w!("LyricWall is already running. Look for its icon near the clock."), w!("LyricWall"), MB_ICONINFORMATION);
+                    }
+                    return;
+                }
+                Some(Other::Stuck) => {
+                    MessageBoxW(None, w!("Another LyricWall is running and does not answer. Please restart the computer."), w!("LyricWall"), MB_ICONINFORMATION);
+                    return;
+                }
+            };
             start_log();
             watch_out();
             if again {
@@ -912,9 +990,6 @@ mod app {
                 listen::start(shared.clone(), listen::learner(shared.clone(), live, folder().join("times")));
             }
             if updated {
-                if given("--tell") {
-                    say(main, concat!("LyricWall is now version ", env!("CARGO_PKG_VERSION"), "."));
-                }
                 // This version runs, so the one before is no longer needed.
                 std::thread::spawn(|| {
                     std::thread::sleep(std::time::Duration::from_secs(20));
@@ -922,11 +997,18 @@ mod app {
                 });
             }
 
+            if by_hand {
+                open(main, "");
+            } else if given("--tell") {
+                open(main, concat!("LyricWall is now version ", env!("CARGO_PKG_VERSION"), "."));
+            }
+
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            window::close();
             with(|a| {
                 tray(a.main, false);
                 let _ = UnregisterHotKey(Some(a.main), KEY_STUDY);

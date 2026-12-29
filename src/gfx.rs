@@ -94,6 +94,11 @@ macro_rules! pictures {
 static WIDE: Pictures = pictures!("wide", [0.15, 0.277778, 0.3, 0.580556], [0.391860, 0.583333, 0.258140, 0.311111], [0.524419, 0.544444, 0.103488, 0.169444]);
 static TALL: Pictures = pictures!("tall", [0.0, 0.36875, 0.719444, 0.45], [0.144444, 0.653125, 0.744444, 0.232813], [0.536111, 0.635938, 0.302778, 0.125]);
 
+/// The photo for study mode's button.
+pub fn photo() -> &'static [u8] {
+    WIDE.files[0]
+}
+
 /// Covers are kept at this size.
 const COVER: usize = 640;
 

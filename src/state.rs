@@ -8,7 +8,7 @@ use crate::theme::Taste;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-/// What the menu can change; saved in settings.txt.
+/// What the window can change; saved in settings.txt.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Prefs {
     pub show: Show,

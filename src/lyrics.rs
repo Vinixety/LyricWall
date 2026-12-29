@@ -124,6 +124,32 @@ pub(crate) fn lrc_lines(src: &str) -> Vec<RawLine> {
     raw
 }
 
+/// Text that was copied from somewhere, as a lyrics file. None if it does not look like
+/// lyrics: a few lines with words in them. Things websites add around them are left out.
+pub fn pasted(src: &str) -> Option<String> {
+    if src.len() > 60_000 {
+        return None;
+    }
+    let extra = |l: &str| {
+        let low = l.to_lowercase();
+        low.contains("://") || low.starts_with("www.") || low == "you might also like" || (low.contains("contributor") && low.contains(|c: char| c.is_ascii_digit())) || low.trim_start_matches(|c: char| c.is_ascii_digit()) == "embed"
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for l in src.lines().map(str::trim) {
+        // The heading above the first line, such as "Paper Boats Lyrics".
+        let heading = out.is_empty() && l.to_lowercase().ends_with(" lyrics");
+        // One blank line is enough, and none at the start.
+        if !extra(l) && !heading && !(l.is_empty() && out.last().is_none_or(|o| o.is_empty())) {
+            out.push(l);
+        }
+    }
+    let sung = |l: &&&str| !(l.starts_with('[') && l.ends_with(']')) && l.chars().any(char::is_alphabetic);
+    let n = out.iter().filter(sung).count();
+    // A long text with few lines is an article, not a song.
+    let long = out.iter().filter(sung).filter(|l| l.chars().count() > 160).count();
+    (n >= 3 && long * 4 < n).then(|| out.join("\n").trim_end().to_string() + "\n")
+}
+
 /// Lyrics without any times: spread over the song by the length of the lines.
 pub fn untimed(src: &str, duration: f64) -> Option<Song> {
     if duration < 20.0 || src.len() > 200_000 {
@@ -556,6 +582,22 @@ mod tests {
         check_order(&s);
         assert!(untimed("[Instrumental]\n\n", 100.0).is_none());
         assert!(untimed("words", 0.0).is_none());
+    }
+
+    #[test]
+    fn copied_text_becomes_lyrics() {
+        let web = "12 ContributorsPaper Boats Lyrics\r\n[Verse 1]\r\npaper boats again\r\n  on the water \r\n\r\n\r\nYou might also like\r\n[Chorus]\r\nхартиени бродови\r\nhttps://example.com/x\r\n34Embed";
+        assert_eq!(pasted(web).unwrap(), "[Verse 1]\npaper boats again\non the water\n\n[Chorus]\nхартиени бродови\n");
+        assert_eq!(untimed(&pasted(web).unwrap(), 100.0).unwrap().lines.len(), 3);
+        for top in ["Paper Boats Lyrics 3 Contributors", "3 Contributors\n\nPaper Boats Lyrics"] {
+            assert_eq!(pasted(&format!("{top}\none\ntwo\nthese are my lyrics")).unwrap(), "one\ntwo\nthese are my lyrics\n");
+        }
+        // Times are kept.
+        let lrc = pasted("[00:10.00]one more\n[00:12.00]paper boat\n[00:14.00]goes by").unwrap();
+        assert_eq!(parse_lrc(&lrc, 100.0).unwrap().lines.len(), 3);
+        for no in ["", "one word", "C:\\Users\\me\\song.mp3", "1\n2\n3\n4\n5", "two lines\nonly", &"word ".repeat(20_000), &format!("{0}\n{0}\n{0}", "an article about something ".repeat(9))] {
+            assert_eq!(pasted(no), None, "{}", &no[..no.len().min(30)]);
+        }
     }
 
     #[test]

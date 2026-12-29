@@ -162,6 +162,47 @@ impl Taste {
     }
 }
 
+/// The colours of LyricWall's own windows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Skin {
+    pub ground: Rgba,
+    /// Text on it.
+    pub ink: Rgba,
+    /// The accent colour as text, and as a block with text on it.
+    pub bright: Rgba,
+    pub block: [Rgba; 2],
+    /// The colour that goes with it.
+    pub second: Rgba,
+    /// 1 = light text on a dark background.
+    pub night: f32,
+    /// 1 = the background flows between the colours.
+    pub flow: f32,
+}
+
+impl Taste {
+    pub fn skin(&self, cover: &Palette, seed: u32) -> Skin {
+        let (ground, accent) = (self.primary(cover), self.accent(cover));
+        let other = self.pair.then(|| if self.accent.is_none() { cover.trio[2] } else { matching(accent, seed) });
+        let p = themed(ground, accent, other, false);
+        Skin { ground, ink: p.ink, bright: p.big_a, block: p.mark, second: p.trio[2], night: 1.0 - p.day, flow: self.gradient as u8 as f32 }
+    }
+}
+
+impl Skin {
+    pub fn mix(&self, o: &Skin, t: f32) -> Skin {
+        let m = |a: f32, b: f32| a + (b - a) * t;
+        Skin {
+            ground: mix4(self.ground, o.ground, t),
+            ink: mix4(self.ink, o.ink, t),
+            bright: mix4(self.bright, o.bright, t),
+            block: [mix4(self.block[0], o.block[0], t), mix4(self.block[1], o.block[1], t)],
+            second: mix4(self.second, o.second, t),
+            night: m(self.night, o.night),
+            flow: m(self.flow, o.flow),
+        }
+    }
+}
+
 fn of(c: Rgba) -> Lch {
     lch(to_lab(c[0], c[1], c[2]))
 }
@@ -282,6 +323,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_window_can_be_read_in_every_colour() {
+        every(|t, _| {
+            let s = t.skin(&invented(5), 5);
+            assert!(contrast(s.ink, s.ground) >= 3.0, "{t:?}");
+            assert!(contrast(s.bright, s.ground) >= 2.9, "{t:?}");
+            assert!(contrast(s.block[0], s.ground) >= 1.5, "{t:?}");
+            assert!(contrast(s.block[1], s.block[0]) >= 2.8, "{t:?}");
+        });
     }
 
     #[test]

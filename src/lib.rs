@@ -6,6 +6,7 @@ pub mod find;
 pub mod follow;
 pub mod learn;
 pub mod lyrics;
+pub mod panel;
 pub mod pause;
 pub mod pictures;
 pub mod raster;
@@ -13,6 +14,7 @@ pub mod scene;
 pub mod share;
 pub mod sound;
 pub mod sounds;
+pub mod state;
 pub mod study;
 pub mod styles;
 pub mod tap;
@@ -37,13 +39,15 @@ pub mod net;
 #[cfg(windows)]
 pub mod painter;
 #[cfg(windows)]
-pub mod state;
+pub mod pen;
 #[cfg(windows)]
 pub mod still;
 #[cfg(windows)]
 pub mod tapwin;
 #[cfg(windows)]
 pub mod text;
+#[cfg(windows)]
+pub mod window;
 
 use std::sync::OnceLock;
 type LogFn = Box<dyn Fn(&str) + Send + Sync>;

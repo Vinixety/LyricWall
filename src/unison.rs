@@ -1,6 +1,6 @@
 //! Unison (https://unison.betterlyrics.org), a second free database with lyrics that people
 //! have timed word by word. Asked once for songs that LRCLIB does not have word by word.
-//! Its lyrics belong to the people who submitted them: the title card and the menu say
+//! Its lyrics belong to the people who submitted them: the title card and the window say
 //! who, and LyricWall never passes them on.
 
 use crate::find::{first_artist, same_song, simple_title, Query};
@@ -60,7 +60,7 @@ pub fn parse(json: &str, title: &str, artist: &str, duration: f64) -> Option<Son
         "lrc" => parse_lrc(lyrics, duration),
         _ => None,
     }?;
-    // Only simple addresses, since the menu opens them.
+    // Only simple addresses, since the window opens them.
     let id = |s: Option<&str>| s.filter(|s| s.len() < 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))).map(str::to_string);
     let page = |kind: &str, s: Option<&str>| id(s).map_or(format!("https://{HOST}"), |i| format!("https://{HOST}/{kind}/{i}"));
     let name: String = d["submitter"]["displayName"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(40).collect();

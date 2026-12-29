@@ -6,33 +6,61 @@ Synced lyrics as a live wallpaper on Windows 11, behind your desktop icons, foll
 
 1. Run `LyricWall.exe`. There is no installer. From then on it opens by itself when your PC starts, and updates itself.
 2. Windows may say "Windows protected your PC", because the file is not signed with a paid certificate. Choose *More info*, then *Run anyway*, or build it yourself (below).
-3. Play something in Spotify. Right-click the LyricWall icon near the clock for the menu.
+3. Play something in Spotify. LyricWall's window opens when you start the exe, and when you click its icon near the clock. Closing the window leaves the wallpaper running; "Quit" stops it. When Windows starts LyricWall, only the wallpaper appears.
 
-**Study mode:** press `Ctrl+Alt+S` for a calm desk with your album cover, a turning record and the lyrics written on the wall. Press it again to go back. It is also in the menu.
+![LyricWall's window](assets/window.jpg)
+
+**Study mode:** press `Ctrl+Alt+S` for a calm desk with your album cover, a turning record and the lyrics written on the wall. Press it again to go back. It is also the large button in the window.
 
 To preview LyricWall without Spotify, run `LyricWall.exe --demo` from a terminal. The demo keeps playing around open windows, and changes made in it are not saved.
 
-| Menu | What it does |
+## The window
+
+| In the window | What it does |
 | --- | --- |
+| Song buttons | Back, play or pause, and next, in Spotify. They are the only thing in LyricWall that touches the music |
 | Study mode | The desk, on all monitors |
-| Look | "Everything" changes the look every few lines, in a different order for every song. Or stay with one: Big pop words, Floating words, Word tower, Playful letters, Typewriter and doodles, Word wall, Spiral, Book page, Marked paragraph, Loud cards, Stacked lines, Neon sentences, Constellations |
-| Timing: Lyrics 0.1 s earlier / later | Fixes timing if everything feels off (Bluetooth headphones, for example) |
-| Timing: Time this song by tapping... | Gives a song times by hand, see "Lyrics" |
-| Timing: Learn this song's timing again | Forgets what was learned about this song and listens again |
-| Timing: Show lyrics that have no timing | On by default, see "Lyrics" |
 | Follow Spotify's sound | On by default. Hears the beat and the singer, see "What it hears" |
 | Share learned word times (public) | On by default. Others get the times that were learned on your PC, see "Sharing" |
+| Show ad-libs at the side | On by default, see "Ad-libs" |
+| Show lyrics that have no timing | On by default, see "Lyrics" |
+| Freeze when an app fills the screen | On by default, see "When it pauses" |
 | Start with Windows | On from the first time you open LyricWall. Untick it and it stays off |
 | Update by itself | On by default, see "Updates" |
-| Add my own lyrics... | Opens the folder for your own files, see "Lyrics" |
+| Look | "Everything" changes the look every few lines, in a different order for every song. Or stay with one: Big pop words, Floating words, Word tower, Playful letters, Typewriter and doodles, Word wall, Spiral, Book page, Marked paragraph, Loud cards, Stacked lines, Neon sentences, Constellations |
+| Timing | Moves the lyrics 0.1 s earlier or later if everything feels off (Bluetooth headphones, for example). Click the time in the middle to reset it |
+| Lyric size | From 70 % to 140 % |
+| Movement | From calm to lively |
+| Paste lyrics | Makes the text you copied last the lyrics of the song that is playing, see "Lyrics" |
+| Lyrics folder | Opens the folder with your own lyrics |
+| Time by tapping | Gives a song times by hand, see "Lyrics" |
+| Learn again | Forgets what was learned about this song and listens again |
 
-**Colours** come from the album cover, and are adjusted until they go together: hues are moved to a harmony and clashing pairs such as neon green on maroon are replaced. Some looks sit on a light version of the colours. Black, white and grey covers get a dark background with one neon colour, always the same one for the same song.
+It also works with the keyboard: Tab, the arrows, Space and Esc.
+
+## Colors
+
+Two colors decide how everything looks, the wallpaper as well as the window: the **primary** color is the background, the **accent** color is for the words and everything that stands out.
+
+- Pick a color on the wheel or one of the eight next to it. LyricWall then asks underneath whether to use it as accent or as primary.
+- **Background:** white or creme for light, navy or black for dark, or the colors of the album cover.
+- **Take the accent from the album cover:** a new accent for every song that goes with your background. This is on at first, with a navy background.
+- **Only this color / Plus a match:** adds a second color that goes with your accent.
+- **Solid / Gradient:** a still background in one color, or a moving gradient.
+
+Colors are adjusted until they can be read and go together: a pale yellow accent on white becomes darker, for example, and clashing pairs from an album cover, such as neon green on maroon, are replaced. With the background from the album, some looks sit on a light version of the colors, and black, white and grey covers get a dark background with one neon color, always the same one for the same song.
+
+## Ad-libs
+
+Shouts and echoes such as "(yeah)" or "(let's go)" no longer interrupt the line that is sung. They appear next to it, on the left and right in turn, wherever there is room: tilted, in a speech bubble, upright along the edge, as an echo, a stamp, hopping letters, a strip of tape, a sticky note, an arc, a shout or a neon sign. In study mode they are written small below the line. Lyrics mark them with brackets; ad-libs without brackets are treated as ordinary words. Untick "Show ad-libs at the side" and they stay in the line.
+
+## Between the lines
 
 **While nobody sings** you see the title and artist, then sound bars, a ring, waves or a flight through space that move to the music. Each instrumental shows one of them, and the next one another.
 
 ## Lyrics
 
-Lyrics come from [LRCLIB](https://lrclib.net), a free database that people fill in themselves. If the first search finds nothing, LyricWall tries again with a simpler title, in the other alphabet (Latin or Cyrillic), and by artist. If LRCLIB does not have a time for every word, [Unison](https://unison.betterlyrics.org) is asked once as well. It has exact word times for many well-known songs, and those are right from the first play. The title card and the menu then say who submitted the lyrics.
+Lyrics come from [LRCLIB](https://lrclib.net), a free database that people fill in themselves. If the first search finds nothing, LyricWall tries again with a simpler title, in the other alphabet (Latin or Cyrillic), and by artist. If LRCLIB does not have a time for every word, [Unison](https://unison.betterlyrics.org) is asked once as well. It has exact word times for many well-known songs, and those are right from the first play. The title card and the window then say who submitted the lyrics.
 
 Most lyrics only say when each *line* begins. LyricWall works out the words itself:
 
@@ -55,9 +83,11 @@ In one of the 20 songs the singer was too hard to hear, so nothing was remembere
 
 It can read lyrics in Latin, Cyrillic and Greek letters aloud. For other scripts, such as Japanese, the words inside a line are estimated.
 
-**Time a song by tapping:** choose "Time this song by tapping..." while the song is on. Press Space to start it from the beginning, then press Space each time a new line starts. Backspace goes back one line, the right arrow skips a line that is not sung, Enter saves what you have so far and Esc stops without saving. The keys only work while that window is in front.
+**Time a song by tapping:** choose "Time by tapping" while the song is on. Press Space to start it from the beginning, then press Space each time a new line starts. Backspace goes back one line, the right arrow skips a line that is not sung, Enter saves what you have so far and Esc stops without saving. The keys only work while that window is in front.
 
-To use your own lyrics, choose "Add my own lyrics..." and save a file named `Artist - Title.lrc` there. It is used the next time the song starts. A `.txt` file with only the words also works.
+**If a song has no lyrics,** or the wrong ones: play it, copy the words from anywhere, and click "Paste lyrics". They appear at once. If they have no times, LyricWall spreads them over the song at first, listens along, and knows the times from the second play on. Headings such as `[Chorus]` are left out.
+
+Pasted lyrics are files named `Artist - Title.lrc` in the "Lyrics folder". If there was a different file for the song before, it is kept under a name ending in `.old1`. You can also put such files there yourself, with or without times, or `.txt` files with only the words. LyricWall reads the clipboard only when you click "Paste lyrics", and pasted lyrics never leave your PC.
 
 ## Sharing
 
@@ -84,7 +114,7 @@ Untick "Follow Spotify's sound" and it does not listen at all.
 
 ## When it pauses
 
-The wallpaper freezes: the last picture stays on your desktop and stands still. The music is never touched. LyricWall only follows the song, so the lyrics go on at the right spot afterwards.
+The wallpaper freezes: the last picture stays on your desktop and stands still. The music is never touched by this. LyricWall only follows the song, so the lyrics go on at the right spot afterwards.
 
 - **An app is maximised or full screen:** the wallpaper moves on for 3 seconds and then freezes, so a quick look at an app stops nothing. Minimise, shrink or close the app and it moves again within a second. This counts for the monitor the app is on; other monitors keep going. Ordinary windows never freeze it.
 - **The music stops:** it comes to rest within 3 seconds and moves again when you press play.
@@ -93,11 +123,11 @@ Your normal wallpaper, which LyricWall never changes, comes back a few seconds a
 
 Once every monitor is frozen LyricWall stops drawing and listening, releases the graphics card and hands its memory back to Windows. Only the plain picture is left. It also stops looking up lyrics.
 
-The menu and the log both say which app is keeping it paused. While it runs, every other program gets the graphics card first.
+The window and the log both say which app is keeping it paused. While it runs, every other program gets the graphics card first.
 
 ## Updates
 
-Once a day LyricWall looks at the `update` folder of [its page on GitHub](https://github.com/Vinixety/LyricWall). If there is a newer version it downloads it, checks that it arrived undamaged, and changes over while you cannot see the wallpaper: an app fills the screen, the PC is locked, or Spotify is closed. Your settings stay. If the new version does not start, the old one comes back. "Check for updates" in the menu does it at once, and "Update by itself" turns it off.
+Once a day LyricWall looks at the `update` folder of [its page on GitHub](https://github.com/Vinixety/LyricWall). If there is a newer version it downloads it, checks that it arrived undamaged, and changes over while you cannot see the wallpaper: an app fills the screen, the PC is locked, or Spotify is closed. Your settings stay. If the new version does not start, the old one comes back. "Check for updates" in the window does it at once, and "Update by itself" turns it off.
 
 ## What it touches
 

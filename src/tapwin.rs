@@ -4,6 +4,8 @@
 use crate::state::{now, Shared};
 use crate::tap::{self, Stage, Tap};
 use crate::log;
+use crate::scene::{mix4, Rgba};
+use crate::theme::{bytes, Skin};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,11 +24,28 @@ const SIZE: (i32, i32) = (680, 440);
 const TICK: usize = 1;
 const CLOSE: usize = 2;
 
-const INK: u32 = 0xf4f1f0; // colours are 0xBBGGRR
-const SOFT: u32 = 0xa39a98;
-const FAINT: u32 = 0x6e6664;
-const BACK: u32 = 0x1c1716;
-const GLOW: u32 = 0xb8f06a;
+/// The colours that were chosen for everything, as 0xBBGGRR.
+#[derive(Clone, Copy)]
+struct Paint {
+    ink: u32,
+    soft: u32,
+    faint: u32,
+    back: u32,
+    glow: u32,
+    empty: u32,
+    trouble: u32,
+}
+
+impl Paint {
+    fn new(s: &Skin) -> Paint {
+        let hex = |c: Rgba| {
+            let [r, g, b] = bytes(c).map(|v| v as u32);
+            b << 16 | g << 8 | r
+        };
+        let mix = |k: f32| hex(mix4(s.ink, s.ground, k));
+        Paint { ink: hex(s.ink), soft: mix(0.30), faint: mix(0.48), back: hex(s.ground), glow: hex(s.bright), empty: mix(0.84), trouble: if s.night > 0.5 { 0x9090ff } else { 0x1818b0 } }
+    }
+}
 
 struct Win {
     hwnd: HWND,
@@ -40,6 +59,7 @@ struct Win {
     shown: (i64, bool),
     saved: bool,
     problem: Option<String>,
+    paint: Paint,
 }
 
 thread_local!(static WIN: RefCell<Option<Win>> = const { RefCell::new(None) });
@@ -55,9 +75,9 @@ pub fn open(shared: &Arc<Shared>, dir: PathBuf, seek: Box<dyn Fn(f64)>) {
             let _ = SetForegroundWindow(h);
             return;
         }
-        let (tap, track) = {
+        let (tap, track, skin) = {
             let s = shared.lock();
-            (Tap::new(&s.title, &s.artist, s.duration, &s.lines), s.track)
+            (Tap::new(&s.title, &s.artist, s.duration, &s.lines), s.track, s.prefs.taste.skin(&s.palette, s.seed))
         };
         let Some(tap) = tap else { return };
         let inst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
@@ -74,7 +94,7 @@ pub fn open(shared: &Arc<Shared>, dir: PathBuf, seek: Box<dyn Fn(f64)>) {
         let Ok(h) = CreateWindowExW(ex, w!("LyricWallTap"), w!("Time this song"), style, CW_USEDEFAULT, 0, 100, 100, None, None, Some(inst), None) else {
             return;
         };
-        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &1i32 as *const i32 as *const _, 4);
+        let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &((skin.night > 0.5) as i32) as *const i32 as *const _, 4);
         // Centre it on the monitor it landed on, at that monitor's scaling.
         let dpi = GetDpiForWindow(h).max(96);
         let mut r = RECT { left: 0, top: 0, right: SIZE.0 * dpi as i32 / 96, bottom: SIZE.1 * dpi as i32 / 96 };
@@ -86,7 +106,7 @@ pub fn open(shared: &Arc<Shared>, dir: PathBuf, seek: Box<dyn Fn(f64)>) {
         let _ = SetWindowPos(h, None, (a.left + a.right - ww) / 2, (a.top + a.bottom - wh) / 2, ww, wh, SWP_NOZORDER);
         log("timing: window opened");
         WIN.with(|w| {
-            *w.borrow_mut() = Some(Win { hwnd: h, shared: shared.clone(), track, tap, dir, seek, shown: (-1, false), saved: false, problem: None })
+            *w.borrow_mut() = Some(Win { hwnd: h, shared: shared.clone(), track, tap, dir, seek, shown: (-1, false), saved: false, problem: None, paint: Paint::new(&skin) })
         });
         let _ = ShowWindow(h, SW_SHOW);
         let _ = SetForegroundWindow(h);
@@ -163,7 +183,8 @@ impl Win {
     unsafe fn paint(&self, dc: HDC, area: &RECT) {
         let dpi = GetDpiForWindow(self.hwnd).max(96) as i32;
         let px = |v: i32| v * dpi / 96;
-        let bg = CreateSolidBrush(COLORREF(BACK));
+        let Paint { ink, soft, faint, back, glow, empty, trouble } = self.paint;
+        let bg = CreateSolidBrush(COLORREF(back));
         FillRect(dc, area, bg);
         let _ = DeleteObject(bg.into());
         SetBkMode(dc, TRANSPARENT);
@@ -197,7 +218,7 @@ impl Win {
         let (pos, same) = self.time();
         let clock = |v: f64| format!("{}:{:02}", v.max(0.0) as u64 / 60, v.max(0.0) as u64 % 60);
 
-        text(&format!("{} \u{2013} {}", t.title, t.artist), 15, false, SOFT, (18, 42), one);
+        text(&format!("{} \u{2013} {}", t.title, t.artist), 15, false, soft, (18, 42), one);
         // How many lines are done.
         let bar = |to: i32, c: u32| {
             let b = CreateSolidBrush(COLORREF(c));
@@ -205,47 +226,47 @@ impl Win {
             let _ = DeleteObject(b.into());
         };
         let wide = area.right - px(64);
-        bar(wide, 0x3a3230);
-        bar((wide as i64 * t.done() as i64 / t.total() as i64) as i32, GLOW);
+        bar(wide, empty);
+        bar((wide as i64 * t.done() as i64 / t.total() as i64) as i32, glow);
 
         if let Some(p) = &self.problem {
-            text(p, 18, false, 0x8080ff, (120, 300), many);
+            text(p, 18, false, trouble, (120, 300), many);
             return;
         }
         if self.saved {
-            text("Saved", 40, true, GLOW, (130, 200), one);
-            text(&format!("{} lines. LyricWall uses your timing for this song from now on.", t.timed()), 18, false, INK, (205, 270), many);
+            text("Saved", 40, true, glow, (130, 200), one);
+            text(&format!("{} lines. LyricWall uses your timing for this song from now on.", t.timed()), 18, false, ink, (205, 270), many);
             return;
         }
         match t.stage {
-            Stage::Ready if !same => text("The song has changed. Close this window and open it again from the menu.", 20, false, INK, (100, 320), many),
+            Stage::Ready if !same => text("The song has changed. Close this window and open it again.", 20, false, ink, (100, 320), many),
             Stage::Ready => {
-                text("Press Space to play the song from the start", 26, true, INK, (90, 150), one);
-                text("Then press Space again every time a new line starts.", 18, false, SOFT, (150, 190), one);
-                text(&format!("First line:\n{}", t.line(0).unwrap_or_default()), 20, false, GLOW, (215, 330), many);
+                text("Press Space to play the song from the start", 26, true, ink, (90, 150), one);
+                text("Then press Space again every time a new line starts.", 18, false, soft, (150, 190), one);
+                text(&format!("First line:\n{}", t.line(0).unwrap_or_default()), 20, false, glow, (215, 330), many);
             }
             Stage::Running => {
                 if t.done() == 0 {
                     let hint = if pos > 8.0 { "If the song did not go back to the start, do that in Spotify now." } else { "Get ready\u{2026}" };
-                    text(hint, 16, false, SOFT, (74, 104), one);
+                    text(hint, 16, false, soft, (74, 104), one);
                 } else {
                     let mark = if t.last_was_skipped() { "skipped: " } else { "" };
-                    text(&format!("{mark}{}", t.line(-1).unwrap_or_default()), 18, false, FAINT, (74, 104), one);
+                    text(&format!("{mark}{}", t.line(-1).unwrap_or_default()), 18, false, faint, (74, 104), one);
                 }
-                text("PRESS SPACE WHEN THIS STARTS", 12, true, GLOW, (118, 138), one);
-                text(t.line(0).unwrap_or_default(), 34, true, INK, (140, 262), many);
-                text(t.line(1).unwrap_or("(last line)"), 20, false, SOFT, (268, 300), one);
-                text(t.line(2).unwrap_or_default(), 17, false, FAINT, (300, 328), one);
+                text("PRESS SPACE WHEN THIS STARTS", 12, true, glow, (118, 138), one);
+                text(t.line(0).unwrap_or_default(), 34, true, ink, (140, 262), many);
+                text(t.line(1).unwrap_or("(last line)"), 20, false, soft, (268, 300), one);
+                text(t.line(2).unwrap_or_default(), 17, false, faint, (300, 328), one);
             }
             Stage::Over => {
-                text("The song is over", 28, true, INK, (90, 150), one);
+                text("The song is over", 28, true, ink, (90, 150), one);
                 let s = format!("You timed {} of {} lines. Press Enter to save them, or Esc to throw them away.", t.timed(), t.total());
-                text(&s, 18, false, SOFT, (155, 260), many);
+                text(&s, 18, false, soft, (155, 260), many);
             }
             Stage::Done => {}
         }
         if t.stage == Stage::Running {
-            text(&format!("{} / {}     line {} of {}", clock(pos), clock(t.duration), t.done() + 1, t.total()), 14, false, SOFT, (340, 362), one);
+            text(&format!("{} / {}     line {} of {}", clock(pos), clock(t.duration), t.done() + 1, t.total()), 14, false, soft, (340, 362), one);
         }
         let foot = if GetForegroundWindow() != self.hwnd {
             "Click this window first. The keys only work while it is in front."
@@ -254,7 +275,7 @@ impl Win {
         } else {
             "Esc: close"
         };
-        text(foot, 14, false, if GetForegroundWindow() != self.hwnd { GLOW } else { SOFT }, (376, 428), many);
+        text(foot, 14, false, if GetForegroundWindow() != self.hwnd { glow } else { soft }, (376, 428), many);
     }
 }
 

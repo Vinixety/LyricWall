@@ -71,6 +71,27 @@ pub fn seek(shared: &Arc<Shared>, to: f64) {
     });
 }
 
+/// The song buttons in LyricWall's window. Only called when the user clicks one.
+pub fn press(b: crate::panel::Button) {
+    use crate::panel::Button::*;
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let go = || -> Result<bool> {
+            let all = Manager::RequestAsync()?.join()?.GetSessions()?;
+            let Some(s) = all.into_iter().find(is_spotify) else { return Ok(false) };
+            match b {
+                Back => s.TrySkipPreviousAsync()?,
+                Play => s.TryTogglePlayPauseAsync()?,
+                Next => s.TrySkipNextAsync()?,
+            }
+            .join()
+        };
+        log(&format!("button {b:?}: {:?}", go()));
+    });
+}
+
 struct Watch {
     session: Session,
     tokens: [i64; 3],
@@ -326,6 +347,8 @@ fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
         /// The song length and settings the current choice was made for.
         used: Option<(f64, bool)>,
         reload: u64,
+        /// A search has failed: go on with the others later.
+        again: bool,
     }
     type Found = (VecDeque<find::Query>, Vec<String>, Option<String>);
     let mut job: Option<Job> = None;
@@ -342,7 +365,7 @@ fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
                     .map(|c| c.1.clone())
                     .unwrap_or_else(|| (find::queries(&title, &artist).into(), vec![], None));
                 let own = own_file(&title, &artist);
-                job = Some(Job { id, title, artist, since: Instant::now(), own, left, replies, extra, tries: 0, used: None, reload: shared.lock().reload });
+                job = Some(Job { id, title, artist, since: Instant::now(), own, left, replies, extra, tries: 0, used: None, reload: shared.lock().reload, again: false });
                 // Skipping through songs quickly should not send a request for each.
                 std::thread::sleep(Duration::from_millis(350));
                 continue;
@@ -361,7 +384,9 @@ fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
             j.own = own_file(&j.title, &j.artist);
             j.used = None;
         }
-        if j.used.is_some_and(|u| (u.0 - duration).abs() < 1.0 && u.1 == guess) {
+        // Nobody can see the lyrics behind a maximised app, so do not fetch any.
+        let ready = active && j.since.elapsed() >= Duration::from_secs([0, 5, 20, 60][j.tries.min(3) as usize]);
+        if j.used.is_some_and(|u| (u.0 - duration).abs() < 1.0 && u.1 == guess) && !(j.again && ready) {
             continue;
         }
         let pick = |r: &[String]| find::pick(r, &j.title, &j.artist, duration);
@@ -384,11 +409,12 @@ fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
             own_words = false;
         }
         // Keep searching in other ways until something fits this recording.
-        if !matches!(found, Some((_, Fit::Good))) && !j.left.is_empty() {
-            // Nobody can see the lyrics behind a maximised app, so do not fetch any.
-            if !active || j.since.elapsed() < Duration::from_secs([0, 5, 20, 60][j.tries.min(3) as usize]) {
-                continue;
-            }
+        j.again = !matches!(found, Some((_, Fit::Good))) && !j.left.is_empty();
+        // What there is so far is shown, also when the rest can only be asked for later.
+        if j.again && !ready && found.is_none() {
+            continue;
+        }
+        if j.again && ready {
             let mut failed = None;
             while let Some(q) = j.left.front() {
                 match net::search(q) {
@@ -409,7 +435,10 @@ fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
             if let Some(e) = failed {
                 log(&format!("lyrics: {e}"));
                 j.tries += 1;
-                if j.tries <= 3 {
+                if j.tries > 3 {
+                    j.left.clear();
+                    j.again = false;
+                } else if found.is_none() {
                     let id = j.id;
                     shared.edit(|s| {
                         if s.track == id && s.lyrics == Lyrics::Searching {
@@ -418,8 +447,8 @@ fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
                     });
                     continue;
                 }
-                j.left.clear();
             } else {
+                j.again = false;
                 let key = (j.title.clone(), j.artist.clone());
                 cache.retain(|c| c.0 != key);
                 cache.push_front((key, (j.left.clone(), j.replies.clone(), j.extra.clone())));
@@ -435,7 +464,8 @@ fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
         if let Some(s) = j.extra.as_ref().filter(|_| more).and_then(|e| better(e, &found)) {
             found = Some((s, Fit::Good));
         }
-        j.used = Some((duration, guess));
+        // The other searches brought nothing new: leave the picture alone.
+        let before = j.used.replace((duration, guess)).is_some_and(|u| (u.0 - duration).abs() < 1.0 && u.1 == guess);
         let lines: Arc<Vec<String>> = Arc::new(found.iter().flat_map(|f| &f.0.lines).map(|l| l.text()).collect());
         let hidden = !guess && matches!(found, Some((_, Fit::Guessed)));
         let found = found.filter(|_| !hidden);
@@ -453,7 +483,8 @@ fn lyrics_thread(shared: Arc<Shared>, rx: &Receiver<Ask>) {
         let song = lyrics::with_title(found.as_ref().map(|f| &f.0), &j.title, &j.artist, duration);
         let id = j.id;
         let shown = shared.edit(|s| {
-            if s.track == id {
+            let starts = |s: &lyrics::Song| s.lines.iter().flat_map(|l| &l.words).map(|w| w.start).collect::<Vec<_>>();
+            if s.track == id && !(before && s.lyrics == status && s.lines == lines && starts(&s.song) == starts(&song)) {
                 s.set_song(song);
                 s.lyrics = status;
                 s.lines = lines;
