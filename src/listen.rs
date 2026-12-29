@@ -179,7 +179,7 @@ pub fn learner(shared: Arc<Shared>, live: Arc<Live>, dir: PathBuf) -> Listener {
 }
 
 /// Spotify consists of several processes. The first one is the parent of the others.
-fn spotify() -> Option<u32> {
+pub fn spotify() -> Option<u32> {
     let mut all: Vec<(u32, u32)> = Vec::new();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;

@@ -37,6 +37,8 @@ pub mod painter;
 #[cfg(windows)]
 pub mod state;
 #[cfg(windows)]
+pub mod still;
+#[cfg(windows)]
 pub mod tapwin;
 #[cfg(windows)]
 pub mod text;

@@ -19,7 +19,7 @@ mod app {
     use lyricwall::state::{now, Lyrics, Prefs, Screen, Shared};
     use lyricwall::styles::{seed, Show};
     use lyricwall::install::{Outcome, Place};
-    use lyricwall::{learn, listen, log, lyrics, media, painter, tapwin, update};
+    use lyricwall::{learn, listen, log, lyrics, media, painter, still, tapwin, update};
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::io::Write;
@@ -325,7 +325,7 @@ mod app {
     fn change_over(main: HWND, at_once: bool) {
         let quiet = with(|a| {
             let s = a.shared.lock();
-            !s.active
+            !s.active && !s.visible
         });
         if at_once || quiet == Some(true) {
             HAND_OVER.store(1 + at_once as u32, Relaxed);
@@ -441,6 +441,10 @@ mod app {
     unsafe extern "system" fn screen_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match m {
             WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                still::paint(h);
+                LRESULT(0)
+            }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             _ => DefWindowProcW(h, m, w, l),
         }
@@ -670,7 +674,7 @@ mod app {
             }
             WM_TIMER if w.0 == T_QUIET => {
                 SetTimer(Some(h), T_QUIET, 60_000, None);
-                if with(|a| a.shared.lock().prefs.update) == Some(true) && !DEMO.load(Relaxed) {
+                if with(|a| a.shared.lock().prefs.update) == Some(true) && (cfg!(feature = "dev") || !DEMO.load(Relaxed)) {
                     let ready = matches!(*LOOKED.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok(Outcome::Ready(_))));
                     if ready {
                         change_over(h, false);
@@ -752,6 +756,14 @@ mod app {
                 s.paint(lyricwall::art::invented(s.seed), s.art_id + 1, None, s.track);
                 s.clock.new_track(Report { position: 0.0, reported_at: Some(now()), stamp: s.track as i64, playing: true, duration: LENGTH }, now());
             });
+            #[cfg(feature = "dev")]
+            if std::env::var("LYRICWALL_TEST_PAUSE").is_ok_and(|v| v == "gone") {
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                s.edit(|s| s.clock.update(Report { position: 8.0, reported_at: None, stamp: 0, playing: false, duration: LENGTH }, now()));
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                s.edit(|s| s.present = false);
+                std::thread::sleep(std::time::Duration::from_secs(600));
+            }
             #[cfg(feature = "dev")]
             if std::env::var("LYRICWALL_TEST_PAUSE").is_ok() {
                 for (wait, playing) in [(6, false), (16, true)] {
@@ -877,7 +889,9 @@ mod app {
             let live = std::sync::Arc::new(learn::Live::default());
             let (s, l) = (shared.clone(), live.clone());
             std::thread::spawn(move || {
-                lyricwall::steady("painter", || painter::run(s.clone(), l.clone(), |id| post(WM_ADOPTED, id)));
+                // A new version, or a new start after an error, brings the picture back.
+                let mut before = updated || again;
+                lyricwall::steady("painter", || painter::run(s.clone(), l.clone(), std::mem::replace(&mut before, true), |id| post(WM_ADOPTED, id)));
                 post(WM_STOPPED, 0);
             });
             if is_demo {

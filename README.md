@@ -84,16 +84,20 @@ Untick "Follow Spotify's sound" and it does not listen at all.
 
 ## When it pauses
 
-- **An app is maximised or full screen:** this pauses the lyrics on the monitor it is on. Other monitors keep going. Minimise, shrink or close the app and the lyrics fade back in at the right spot in the song. Ordinary windows never pause it.
-- **The music stops:** after about 8 seconds.
+The wallpaper freezes: the last picture stays on your desktop and stands still. The music is never touched. LyricWall only follows the song, so the lyrics go on at the right spot afterwards.
 
-While paused you see your normal wallpaper, which LyricWall never changes. Once every monitor is paused it stops drawing and listening, releases the graphics card and hands its memory back to Windows. It also stops looking up lyrics.
+- **An app is maximised or full screen:** the wallpaper moves on for 3 seconds and then freezes, so a quick look at an app stops nothing. Minimise, shrink or close the app and it moves again within a second. This counts for the monitor the app is on; other monitors keep going. Ordinary windows never freeze it.
+- **The music stops:** it comes to rest within 3 seconds and moves again when you press play.
+
+Your normal wallpaper, which LyricWall never changes, comes back a few seconds after you close Spotify, or when you quit LyricWall.
+
+Once every monitor is frozen LyricWall stops drawing and listening, releases the graphics card and hands its memory back to Windows. Only the plain picture is left. It also stops looking up lyrics.
 
 The menu and the log both say which app is keeping it paused. While it runs, every other program gets the graphics card first.
 
 ## Updates
 
-Once a day LyricWall looks at the `update` folder of [its page on GitHub](https://github.com/Vinixety/LyricWall). If there is a newer version it downloads it, checks that it arrived undamaged, and changes over while the wallpaper is hidden or the music is off. Your settings stay. If the new version does not start, the old one comes back. "Check for updates" in the menu does it at once, and "Update by itself" turns it off.
+Once a day LyricWall looks at the `update` folder of [its page on GitHub](https://github.com/Vinixety/LyricWall). If there is a newer version it downloads it, checks that it arrived undamaged, and changes over while you cannot see the wallpaper: an app fills the screen, the PC is locked, or Spotify is closed. Your settings stay. If the new version does not start, the old one comes back. "Check for updates" in the menu does it at once, and "Update by itself" turns it off.
 
 ## What it touches
 

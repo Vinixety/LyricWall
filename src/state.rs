@@ -84,8 +84,10 @@ pub struct State {
     pub prefs: Prefs,
     /// The app that is keeping the wallpaper paused, if any.
     pub paused_by: Option<String>,
-    /// True while the wallpaper is visible on some monitor.
+    /// True while the wallpaper moves on some monitor.
     pub active: bool,
+    /// True while somebody can see it, moving or frozen.
+    pub visible: bool,
     pub locked: bool,
     pub screens: Vec<Screen>,
     pub screens_id: u64,
@@ -132,6 +134,7 @@ impl Shared {
                 lyrics: Lyrics::Idle,
                 prefs,
                 paused_by: None,
+                visible: false,
                 active: false,
                 locked: false,
                 screens: vec![],

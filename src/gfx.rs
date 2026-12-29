@@ -4,6 +4,7 @@ use crate::art::Image;
 use crate::raster::Shape;
 use crate::scene::{self, Face, Fill, Palette, Quad, Sprite, Sprites, Stage, View};
 use crate::sound::Sound;
+use crate::still::Still;
 use crate::study::{self, Pages};
 use crate::styles::Plan;
 use crate::text::{draw_shape, Bitmap, Fonts};
@@ -219,7 +220,7 @@ struct Store {
 }
 
 /// So long, in milliseconds.
-const PATIENCE: u64 = 4;
+pub const PATIENCE: u64 = 4;
 
 /// Taller letters than this only exist on screens beyond 4K.
 const MAX_EM: f32 = 1300.0;
@@ -409,12 +410,15 @@ pub struct Renderer {
     vs_back: ID3D11VertexShader,
     ps_flow: ID3D11PixelShader,
     ps_up: ID3D11PixelShader,
+    ps_still: ID3D11PixelShader,
     cb_quad: ID3D11Buffer,
     cb_back: ID3D11Buffer,
     cb_room: ID3D11Buffer,
     ps_room: Option<ID3D11PixelShader>,
     desk: Desk,
     blend: ID3D11BlendState,
+    /// Lays a picture over another one as strongly as wanted.
+    veil: ID3D11BlendState,
     raster: ID3D11RasterizerState,
     samp: ID3D11SamplerState,
     sharp: ID3D11SamplerState,
@@ -484,6 +488,11 @@ impl Renderer {
             };
             let mut blend = None;
             dev.CreateBlendState(&bd, Some(&mut blend))?;
+            let mut veil = None;
+            let t = &mut bd.RenderTarget[0];
+            (t.SrcBlend, t.DestBlend) = (D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR);
+            (t.SrcBlendAlpha, t.DestBlendAlpha) = (D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR);
+            dev.CreateBlendState(&bd, Some(&mut veil))?;
             let mut raster = None;
             dev.CreateRasterizerState(
                 &D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, DepthClipEnable: false.into(), ..Default::default() },
@@ -517,12 +526,14 @@ impl Renderer {
                 vs_back: vs("vs_back")?,
                 ps_flow: ps("ps_flow")?,
                 ps_up: ps("ps_up")?,
+                ps_still: ps("ps_still")?,
                 cb_quad: buffer(&dev, std::mem::size_of::<QuadCb>())?,
                 cb_back: buffer(&dev, std::mem::size_of::<BackCb>())?,
                 cb_room: buffer(&dev, std::mem::size_of::<RoomCb>())?,
                 ps_room: None,
                 desk: Desk::default(),
                 blend: blend.unwrap(),
+                veil: veil.unwrap(),
                 raster: raster.unwrap(),
                 samp: sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR, 1)?,
                 // Keeps words readable on walls seen at a steep angle.
@@ -853,6 +864,62 @@ impl Renderer {
         self.ctx.Draw(4, 0);
     }
 
+    /// Reads the finished picture back, before it is presented.
+    pub fn capture(&self, s: &Surface) -> Result<Still> {
+        unsafe {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            s.target.GetDesc(&mut d);
+            d.Usage = D3D11_USAGE_STAGING;
+            d.BindFlags = 0;
+            d.MiscFlags = 0;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut t = None;
+            self.dev.CreateTexture2D(&d, None, Some(&mut t))?;
+            let t = t.unwrap();
+            self.ctx.CopyResource(&t, &s.target);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&t, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let row = d.Width as usize * 4;
+            let mut px = Vec::with_capacity(row * d.Height as usize);
+            for y in 0..d.Height as usize {
+                px.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), row));
+            }
+            self.ctx.Unmap(&t, 0);
+            Ok(Still { w: d.Width, h: d.Height, px })
+        }
+    }
+
+    /// Puts a frozen picture on the graphics card again.
+    pub fn thaw(&self, s: &Still) -> Result<ID3D11ShaderResourceView> {
+        upload(&self.dev, s.w, s.h, DXGI_FORMAT_B8G8R8A8_UNORM, &s.px)
+    }
+
+    /// Lays a frozen picture over the new one; `much` goes from 1 to 0.
+    pub fn lay_over(&self, s: &Surface, v: &ID3D11ShaderResourceView, much: f32) {
+        unsafe {
+            let c = &self.ctx;
+            self.bind(&s.rtv, s.w, s.h);
+            c.RSSetState(&self.raster);
+            c.IASetInputLayout(None);
+            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.OMSetBlendState(&self.veil, Some(&[much; 4]), u32::MAX);
+            c.VSSetShader(&self.vs_back, None);
+            c.PSSetShader(&self.ps_still, None);
+            c.PSSetSamplers(0, Some(&[Some(self.samp.clone())]));
+            c.PSSetShaderResources(0, Some(&[Some(v.clone())]));
+            c.Draw(3, 0);
+            c.PSSetShaderResources(0, Some(&[None]));
+        }
+    }
+
+    /// Really lets go of what was dropped.
+    pub fn flush(&self) {
+        unsafe {
+            self.ctx.ClearState();
+            self.ctx.Flush();
+        }
+    }
+
     /// Shows the frame. `sync` waits for that many screen refreshes first.
     pub fn present(&self, s: &Surface, sync: u32) -> Result<()> {
         match &s.chain {
@@ -864,18 +931,23 @@ impl Renderer {
 
 /// A picture without smaller versions.
 fn picture(dev: &ID3D11Device, img: &Image) -> Result<ID3D11ShaderResourceView> {
+    upload(dev, img.w as u32, img.h as u32, DXGI_FORMAT_R8G8B8A8_UNORM, &img.px)
+}
+
+fn upload(dev: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT, px: &[u8]) -> Result<ID3D11ShaderResourceView> {
+    assert!(px.len() >= w as usize * h as usize * 4);
     let d = D3D11_TEXTURE2D_DESC {
-        Width: img.w as u32,
-        Height: img.h as u32,
+        Width: w,
+        Height: h,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_IMMUTABLE,
         BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
         ..Default::default()
     };
-    let data = D3D11_SUBRESOURCE_DATA { pSysMem: img.px.as_ptr() as *const c_void, SysMemPitch: img.w as u32 * 4, SysMemSlicePitch: 0 };
+    let data = D3D11_SUBRESOURCE_DATA { pSysMem: px.as_ptr() as *const c_void, SysMemPitch: w * 4, SysMemSlicePitch: 0 };
     unsafe {
         let (mut t, mut v) = (None, None);
         dev.CreateTexture2D(&d, Some(&data), Some(&mut t))?;

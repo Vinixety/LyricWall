@@ -211,6 +211,12 @@ float4 ps_flow(BackV i) : SV_Target
     return float4(c, 1);
 }
 
+// The frozen picture, while the wallpaper starts to move again.
+float4 ps_still(BackV i) : SV_Target
+{
+    return float4(tex0.SampleLevel(samp, i.uv, 0).rgb, 1.0);
+}
+
 float4 ps_up(BackV i) : SV_Target
 {
     float3 c = tex0.SampleLevel(samp, i.uv, 0).rgb;
