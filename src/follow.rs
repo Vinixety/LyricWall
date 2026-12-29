@@ -123,7 +123,9 @@ impl Judge {
 /// expected time: in a song where the singer is hard to hear, and where it goes well.
 const PATIENCE: [f64; 2] = [0.6, 1.6];
 
-/// How much that may differ from word to word to be believed, see `lag`.
+/// A word is noticed this much after its exact time, see `lag`.
+const USUAL: f64 = 0.025;
+/// How much that may differ from word to word to be believed.
 const STRAY: f64 = 0.12;
 
 pub struct Follower {
@@ -325,8 +327,11 @@ impl Follower {
             (d[(d.len() - 1) / 2] + d[d.len() / 2]) * 0.5
         };
         let m = middle(&mut d);
+        // Finer than one step of the net.
+        let near: Vec<f64> = d.iter().copied().filter(|d| (d - m).abs() < 0.1).collect();
+        let fine = near.iter().sum::<f64>() / near.len().max(1) as f64 - USUAL;
         d.iter_mut().for_each(|d| *d = (*d - m).abs());
-        (middle(&mut d) < STRAY).then_some((m, d.len()))
+        (middle(&mut d) < STRAY).then_some((fine, d.len()))
     }
 
     /// Shows the words that begin now.

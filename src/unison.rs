@@ -29,24 +29,35 @@ pub fn query(title: &str, artist: &str) -> Option<Query> {
     (!title.is_empty() && !artist.is_empty() && artist != "Spotify").then_some(Query::Fields { title, artist })
 }
 
+/// Words that make a title another version of the song.
+const VERSIONS: [&str; 14] =
+    ["with", "remix", "mix", "live", "acoustic", "edit", "version", "sped", "slowed", "instrumental", "karaoke", "cover", "demo", "unplugged"];
+
+/// Is `found` a remix, a live version or the like, while `title` is not?
+fn other_version(found: &str, title: &str) -> bool {
+    let words = |s: &str| -> Vec<String> { s.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect() };
+    let (found, title) = (words(found), words(title));
+    VERSIONS.iter().any(|v| found.iter().any(|w| w == v) && !title.iter().any(|w| w == v))
+}
+
 /// Lyrics with times from an answer, if they are for this song.
 pub fn parse(json: &str, title: &str, artist: &str, duration: f64) -> Option<Song> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let d = &v["data"];
     let text = |k: &str| d[k].as_str().map(str::trim).filter(|s| !s.is_empty());
-    if !same_song(text("song")?, text("artist")?, title, artist) || text("syncType")? == "plain" {
+    let (name, lyrics) = (text("song")?, text("lyrics")?);
+    if !same_song(name, text("artist")?, title, artist) || other_version(name, title) || text("syncType")? == "plain" {
         return None;
     }
-    if let Some(long) = d["duration"].as_f64() {
-        // Milliseconds or seconds.
-        let long = if long > 10_000.0 { long / 1000.0 } else { long };
-        if duration > 0.0 && (long - duration).abs() > 6.0 {
-            return None;
-        }
+    // How long the recording is stands at the beginning of the lyrics, if anywhere.
+    let body = lyrics.find("<body").and_then(|i| lyrics[i..].split('>').next());
+    let long = body.and_then(|b| attribute(b, "dur")).and_then(|d| time(&d)).filter(|d| *d > 30.0);
+    if long.is_some_and(|l| duration > 0.0 && (l - duration).abs() > 5.0) {
+        return None;
     }
     let mut song = match text("format")? {
-        "ttml" => build(ttml(text("lyrics")?), duration),
-        "lrc" => parse_lrc(text("lyrics")?, duration),
+        "ttml" => build(ttml(lyrics), duration),
+        "lrc" => parse_lrc(lyrics, duration),
         _ => None,
     }?;
     // Only simple addresses, since the menu opens them.
@@ -179,7 +190,7 @@ mod tests {
     use super::*;
 
     const TTML: &str = r#"<?xml version="1.0"?><tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata><ttm:agent type="person" xml:id="v1"/></metadata></head>
-<body dur="3:00.000"><div begin="12.5" end="20"><p begin="12.500" end="15.1" ttm:agent="v1"><span begin="12.500" end="12.9">Paper</span> <span begin="13.4" end="13.8">be</span><span begin="13.8" end="14.2">lievers</span> <span ttm:role="x-bg"><span begin="14.3" end="14.8">(oh</span> <span begin="14.8" end="15.1">oh)</span></span><span ttm:role="x-translation" xml:lang="de">Papier</span></p>
+<body dur="1:02.500"><div begin="12.5" end="20"><p begin="12.500" end="15.1" ttm:agent="v1"><span begin="12.500" end="12.9">Paper</span> <span begin="13.4" end="13.8">be</span><span begin="13.8" end="14.2">lievers</span> <span ttm:role="x-bg"><span begin="14.3" end="14.8">(oh</span> <span begin="14.8" end="15.1">oh)</span></span><span ttm:role="x-translation" xml:lang="de">Papier</span></p>
   <p begin="0:16.000" end="0:18.000">Rock &amp; roll &#39;n&#x27; such</p></div></body></tt>"#;
 
     fn answer(lyrics: &str, format: &str, sync: &str, artist: &str) -> String {
@@ -200,6 +211,10 @@ mod tests {
     #[test]
     fn other_songs_and_nonsense_are_refused() {
         assert!(parse(&answer(TTML, "ttml", "richsync", "Nobody"), "Boats", "Someone", 60.0).is_none());
+        // The same song from another recording.
+        assert!(parse(&answer(TTML, "ttml", "richsync", "Someone"), "Boats", "Someone", 70.0).is_none());
+        assert!(other_version("bad guy (with Justin Bieber)", "bad guy") && other_version("Boats - Live", "Boats"));
+        assert!(!other_version("Boats (feat. X)", "Boats") && !other_version("Boats - Live at Y", "Boats (Live)") && !other_version("Stay With Me", "Stay With Me"));
         assert!(parse(&answer("words only", "plain", "plain", "Someone"), "Boats", "Someone", 60.0).is_none());
         assert!(parse(&answer("[00:10.00]Paper boats", "lrc", "linesync", "Someone"), "Boats", "Someone", 60.0).is_some_and(|s| !s.word_synced));
         for bad in ["", "{}", "null", r#"{"success":false,"error":"x","code":"NOT_FOUND"}"#] {

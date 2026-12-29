@@ -31,7 +31,7 @@ To preview LyricWall without Spotify, run `LyricWall.exe --demo` from a terminal
 
 ## Lyrics
 
-Lyrics come from [LRCLIB](https://lrclib.net), a free database that people fill in themselves. If the first search finds nothing, LyricWall tries again with a simpler title, in the other alphabet (Latin or Cyrillic), and by artist. If LRCLIB has no times for every word, [Unison](https://unison.betterlyrics.org) is asked once as well. The title card and the menu then say who submitted the lyrics.
+Lyrics come from [LRCLIB](https://lrclib.net), a free database that people fill in themselves. If the first search finds nothing, LyricWall tries again with a simpler title, in the other alphabet (Latin or Cyrillic), and by artist. If LRCLIB does not have a time for every word, [Unison](https://unison.betterlyrics.org) is asked once as well. It has exact word times for many well-known songs, and those are right from the first play. The title card and the menu then say who submitted the lyrics.
 
 Most lyrics only say when each *line* begins. LyricWall works out the words itself:
 

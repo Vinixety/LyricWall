@@ -45,6 +45,10 @@ pub struct Pace {
     shown: usize,
 }
 
+/// The player's clock is only corrected if it is off by more than this. Less may just be
+/// how a singer pronounces the words.
+const LEAST: f64 = 0.07;
+
 impl Pace {
     /// `real` is where the song is now. The user wants the words `offset` earlier.
     pub fn step(&mut self, live: &Live, song_id: u64, real: f64, offset: f64, dt: f64) -> f64 {
@@ -58,7 +62,7 @@ impl Pace {
             if song_id != self.song_id {
                 *self = Pace { song_id, last: pos, ..Default::default() };
             }
-            let lag = f.lag().map_or(self.behind, |l| l.0);
+            let lag = f.lag().map_or(self.behind, |l| if l.0.abs() < LEAST { 0.0 } else { l.0 });
             self.behind += (lag - self.behind).clamp(-0.12 * dt, 0.12 * dt);
             self.at = pos - self.behind;
             return self.at + late;
