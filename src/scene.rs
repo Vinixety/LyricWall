@@ -1,0 +1,386 @@
+//! Turns "song + playback time" into textured quads. Everything here is a pure
+//! function of time, so seeking, pausing and resuming can never get out of step.
+
+use crate::lyrics::is_mark;
+use crate::raster::Shape;
+use std::rc::Rc;
+
+pub type Rgba = [f32; 4];
+
+/// Ways to show the lyrics.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Style {
+    Pop,
+    Float,
+    Tower,
+    Playful,
+    Typed,
+    Wall,
+    Spiral,
+}
+
+impl Style {
+    pub const ALL: [Style; 7] = [Style::Pop, Style::Float, Style::Tower, Style::Playful, Style::Typed, Style::Wall, Style::Spiral];
+
+    /// These two sit on a light background in the song's colour.
+    pub fn light(self) -> bool {
+        matches!(self, Style::Playful | Style::Typed)
+    }
+    /// Short name for the settings file.
+    pub fn key(self) -> &'static str {
+        ["pop", "float", "tower", "playful", "typed", "wall", "spiral"][self as usize]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Face {
+    Sans,
+    Serif,
+    Script,
+    Picture,
+}
+
+/// Colours taken from the album art.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    pub lead: Rgba,
+    pub big_a: Rgba,
+    pub big_b: Rgba,
+    pub near: Rgba,
+    pub far: Rgba,
+    pub shadow: Rgba,
+    /// Text on the light background, and a second colour for the current word.
+    pub ink: Rgba,
+    pub ink2: Rgba,
+    /// The coloured page that swings over the light background.
+    pub panel: Rgba,
+    /// Moving background colours: dark, main, bright, and two others from the cover.
+    pub flow: [Rgba; 5],
+    pub light: [Rgba; 5],
+}
+
+impl Palette {
+    pub fn mix(&self, o: &Palette, t: f32) -> Palette {
+        let m = |a: Rgba, b: Rgba| mix4(a, b, t);
+        Palette {
+            lead: m(self.lead, o.lead),
+            big_a: m(self.big_a, o.big_a),
+            big_b: m(self.big_b, o.big_b),
+            near: m(self.near, o.near),
+            far: m(self.far, o.far),
+            shadow: m(self.shadow, o.shadow),
+            ink: m(self.ink, o.ink),
+            ink2: m(self.ink2, o.ink2),
+            panel: m(self.panel, o.panel),
+            flow: std::array::from_fn(|i| m(self.flow[i], o.flow[i])),
+            light: std::array::from_fn(|i| m(self.light[i], o.light[i])),
+        }
+    }
+}
+
+/// One letter (or a whole word) inside a text texture, in texture pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Glyph {
+    pub tex_x: f32,
+    pub tex_w: f32,
+    /// Where that rectangle's left edge sits when the word is laid out.
+    pub x: f32,
+}
+
+#[derive(Debug)]
+pub struct Sprite {
+    pub id: usize,
+    pub w: f32,
+    pub h: f32,
+    /// Layout width of the text itself, without padding.
+    pub advance: f32,
+    /// Distance from the texture's top to the middle of a capital letter.
+    pub mid: f32,
+    pub glyphs: Vec<Glyph>,
+}
+
+/// Supplies text textures. The real one asks Windows for letter shapes, tests use a fake.
+pub trait Sprites {
+    /// Width of `text` when the font size is 1.
+    fn measure(&mut self, text: &str, face: Face) -> f32;
+    fn sprite(&mut self, text: &str, face: Face, em: u32, split: bool) -> Option<Rc<Sprite>>;
+    fn shape(&mut self, shape: Shape, size: u32) -> Option<Rc<Sprite>>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fill {
+    Text,
+    Solid,
+    Disc,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Quad {
+    pub sprite: usize,
+    pub fill: Fill,
+    /// Size of the rectangle in pixels before it is placed.
+    pub size: [f32; 2],
+    pub pos: [[f32; 4]; 4],
+    /// Texture rectangle: u0, v0, u1, v1.
+    pub uv: [f32; 4],
+    /// How far the quad extends past its rectangle, to leave room for blur.
+    pub margin: [f32; 2],
+    /// Motion blur at each corner, in rectangle units.
+    pub blur: [[f32; 2]; 4],
+    pub col_a: Rgba,
+    pub col_b: Rgba,
+    pub alpha: f32,
+    /// Extra softness: a blur of 2^soft texture pixels.
+    pub soft: f32,
+}
+
+// ---------------------------------------------------------------- helpers
+
+pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub(crate) fn mix4(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// Cheap repeatable randomness in 0..1.
+pub(crate) fn rnd(seed: u32, salt: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9) ^ salt.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^= x >> 15;
+    (x >> 8) as f32 / (1u32 << 24) as f32
+}
+
+#[derive(Clone, Copy)]
+pub struct View {
+    pub w: f32,
+    pub h: f32,
+}
+
+impl View {
+    /// Pixels from screen centre (y down, z away from the viewer) to clip space.
+    fn project(&self, p: [f32; 3]) -> [f32; 4] {
+        let w = (1.0 + p[2] / (1.6 * self.h)).max(0.15);
+        [p[0] * 2.0 / self.w, -p[1] * 2.0 / self.h, 0.5 * w, w]
+    }
+    fn px(&self, c: [f32; 4]) -> [f32; 2] {
+        [c[0] / c[3] * self.w * 0.5, -c[1] / c[3] * self.h * 0.5]
+    }
+}
+
+const FRAME: f64 = 1.0 / 60.0;
+
+/// Builds a quad for a rectangle whose placement is `at(time, x, y)`, deriving
+/// motion blur from how far each corner travelled during the last 1/60 second.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn quad(
+    v: &View, sp: &Sprite, g: &Glyph, t: f64, soft: f32, alpha: f32, col: (Rgba, Rgba),
+    at: &dyn Fn(f64, f32, f32) -> [f32; 3],
+) -> Option<Quad> {
+    build_quad(v, sp.id, Fill::Text, [g.tex_w, sp.h], [g.tex_x / sp.w, 0.0, (g.tex_x + g.tex_w) / sp.w, 1.0], t, soft, alpha, col, at)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_quad(
+    v: &View, sprite: usize, fill: Fill, size: [f32; 2], uv: [f32; 4], t: f64, soft: f32, alpha: f32, col: (Rgba, Rgba),
+    at: &dyn Fn(f64, f32, f32) -> [f32; 3],
+) -> Option<Quad> {
+    if alpha <= 0.004 {
+        return None;
+    }
+    let corner = |time: f64, q: [f32; 2]| v.project(at(time, q[0] * size[0], q[1] * size[1]));
+    const Q: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let now = Q.map(|q| v.px(corner(t, q)));
+    let was = Q.map(|q| v.px(corner(t - FRAME, q)));
+    let ex = [now[1][0] - now[0][0], now[1][1] - now[0][1]];
+    let ey = [now[2][0] - now[0][0], now[2][1] - now[0][1]];
+    let det = ex[0] * ey[1] - ex[1] * ey[0];
+    if !det.is_finite() || det.abs() < 0.5 {
+        return None;
+    }
+    let mut blur = [[0f32; 2]; 4];
+    for i in 0..4 {
+        let d = [now[i][0] - was[i][0], now[i][1] - was[i][1]];
+        blur[i] = [
+            ((d[0] * ey[1] - d[1] * ey[0]) / det).clamp(-1.6, 1.6),
+            ((ex[0] * d[1] - ex[1] * d[0]) / det).clamp(-1.6, 1.6),
+        ];
+    }
+    let reach = |k: usize| blur.iter().fold(0f32, |m, b| m.max(b[k].abs())) * 0.5 + 0.01;
+    // Drawn shapes need room for their own smooth edge as well.
+    let edge = if fill == Fill::Text { 0.0 } else { 1.5 + if soft > 0.05 { soft.exp2() } else { 0.0 } };
+    let m = [reach(0) + edge / ex[0].hypot(ex[1]).max(0.5), reach(1) + edge / ey[0].hypot(ey[1]).max(0.5)];
+    let pos = Q.map(|q| {
+        corner(t, [
+            if q[0] > 0.5 { 1.0 + m[0] } else { -m[0] },
+            if q[1] > 0.5 { 1.0 + m[1] } else { -m[1] },
+        ])
+    });
+    Some(Quad {
+        sprite,
+        fill,
+        size,
+        pos,
+        uv,
+        margin: m,
+        blur,
+        col_a: col.0,
+        col_b: col.1,
+        alpha: alpha.min(1.0),
+        soft,
+    })
+}
+
+// ---------------------------------------------------------------- stage
+
+/// Where something is placed: position, size, and turns around the three axes.
+#[derive(Clone, Copy, Debug)]
+pub struct Pose {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub sx: f32,
+    pub sy: f32,
+    /// Leans the shape like italics.
+    pub skew: f32,
+    pub roll: f32,
+    /// Turns like a door, and like a cat flap.
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+pub fn pose(x: f32, y: f32) -> Pose {
+    Pose { x, y, z: 0.0, sx: 1.0, sy: 1.0, skew: 0.0, roll: 0.0, yaw: 0.0, pitch: 0.0 }
+}
+
+impl Pose {
+    pub fn scale(self, s: f32) -> Pose {
+        Pose { sx: self.sx * s, sy: self.sy * s, ..self }
+    }
+    pub fn roll(self, a: f32) -> Pose {
+        Pose { roll: self.roll + a, ..self }
+    }
+    fn point(&self, x: f32, y: f32) -> [f32; 3] {
+        let (x, y) = (x * self.sx - y * self.sy * self.skew, y * self.sy);
+        let (s, c) = self.roll.sin_cos();
+        let (x, y) = (x * c - y * s, x * s + y * c);
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        [self.x + x * cy, self.y + y * cp, self.z + x * sy + y * sp]
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub alpha: f32,
+    pub soft: f32,
+    pub col: (Rgba, Rgba),
+}
+
+pub fn ink(col: Rgba) -> Look {
+    Look { alpha: 1.0, soft: 0.0, col: (col, col) }
+}
+
+impl Look {
+    pub fn alpha(self, a: f32) -> Look {
+        Look { alpha: self.alpha * a, ..self }
+    }
+    pub fn soft(self, soft: f32) -> Look {
+        Look { soft, ..self }
+    }
+}
+
+/// Collects one frame's quads for one monitor.
+pub struct Stage<'a> {
+    pub v: View,
+    /// Position in the song.
+    pub t: f64,
+    pub pal: Palette,
+    pub sp: &'a mut dyn Sprites,
+    pub out: Vec<Quad>,
+}
+
+impl Stage<'_> {
+    /// Text height that fits `text` into `w` by `h` pixels.
+    pub fn fit(&mut self, text: &str, face: Face, w: f32, h: f32) -> f32 {
+        (w / self.sp.measure(text, face).max(0.2)).min(h).max(10.0)
+    }
+
+    pub fn text(&mut self, text: &str, face: Face, em: f32) -> Option<Rc<Sprite>> {
+        self.sp.sprite(text, face, em as u32, splittable(text))
+    }
+
+    /// Draws letter `i`; `at` says where the middle of that letter is at any time.
+    pub fn letter(&mut self, s: &Sprite, i: usize, l: Look, at: &dyn Fn(f64) -> Pose) {
+        let Some(g) = s.glyphs.get(i).copied() else { return };
+        let mid = s.mid;
+        let f = move |t: f64, x: f32, y: f32| at(t).point(x - g.tex_w * 0.5, y - mid);
+        self.out.extend(quad(&self.v, s, &g, self.t, l.soft, l.alpha, l.col, &f));
+    }
+
+    /// Draws a whole word (or shape) as one piece around its middle.
+    pub fn whole(&mut self, s: &Sprite, l: Look, at: &dyn Fn(f64) -> Pose) {
+        for i in 0..s.glyphs.len() {
+            let dx = middle(s, i) - s.advance * 0.5;
+            self.letter(s, i, l, &|t| {
+                let p = at(t);
+                let [x, y, z] = p.point(dx, 0.0);
+                Pose { x, y, z, ..p }
+            });
+        }
+    }
+
+    /// A plain rectangle or disc of `w` by `h` pixels.
+    pub fn block(&mut self, fill: Fill, w: f32, h: f32, l: Look, at: &dyn Fn(f64) -> Pose) {
+        let f = |t: f64, x: f32, y: f32| at(t).point(x - w * 0.5, y - h * 0.5);
+        self.out.extend(build_quad(&self.v, 0, fill, [w, h], [0.0, 0.0, 1.0, 1.0], self.t, l.soft, l.alpha, l.col, &f));
+    }
+
+    /// A pen stroke through the given points.
+    pub fn stroke(&mut self, pts: &[[f32; 2]], width: f32, l: Look) {
+        for p in pts.windows(2) {
+            let (a, b) = (p[0], p[1]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let n = d[0].hypot(d[1]);
+            if n > 0.01 {
+                let at = pose((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5).roll(d[1].atan2(d[0]));
+                self.block(Fill::Solid, n + width * 0.35, width, l, &|_| at);
+            }
+        }
+    }
+}
+
+/// Middle of letter `i`, measured from the left end of the word.
+pub fn middle(s: &Sprite, i: usize) -> f32 {
+    s.glyphs[i].x + s.glyphs[i].tex_w * 0.5
+}
+
+/// Text shaping matters for scripts such as Arabic, so those stay in one piece.
+pub fn splittable(s: &str) -> bool {
+    s.chars().all(|c| !is_mark(c) && !matches!(c as u32, 0x0590..=0x0dff | 0x0e00..=0x109f | 0x1780..=0x17ff))
+}
+
+// ---------------------------------------------------------------- motion
+
+/// 0 before `from`, then 1 after `secs` seconds, slowing down gently.
+pub fn ease(t: f64, from: f64, secs: f64) -> f32 {
+    let u = 1.0 - ((t - from) / secs).clamp(0.0, 1.0) as f32;
+    1.0 - u * u * u
+}
+
+/// Starts at 1 and swings around 0 while it dies out.
+pub fn ring(age: f64, speed: f32) -> f32 {
+    let a = age.max(0.0) as f32 * speed;
+    (-a).exp() * (a * 1.3).cos()
+}
+
+/// Seconds since `from`.
+pub fn age(t: f64, from: f64) -> f32 {
+    (t - from) as f32
+}
+

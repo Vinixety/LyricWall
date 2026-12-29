@@ -1,0 +1,642 @@
+//! LyricWall: synced lyrics as a live desktop wallpaper.
+#![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("LyricWall only runs on Windows.");
+}
+
+#[cfg(windows)]
+fn main() {
+    app::main()
+}
+
+#[cfg(windows)]
+mod app {
+    use lyricwall::clock::Report;
+    use lyricwall::desktop::{self, Layer, Monitor};
+    use lyricwall::scene::Style;
+    use lyricwall::state::{now, Lyrics, Prefs, Screen, Shared};
+    use lyricwall::styles::{seed, Show};
+    use lyricwall::{log, lyrics, media, painter, tapwin};
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::*;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Registry::*;
+    use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+    use windows::Win32::System::Threading::*;
+    use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    use windows::Win32::UI::Shell::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    const WM_TRAY: u32 = WM_APP + 1;
+    const WM_ADOPTED: u32 = WM_APP + 2;
+    const WM_STOPPED: u32 = WM_APP + 3;
+    const T_HEALTH: usize = 1;
+    const T_LAYOUT: usize = 2;
+    const T_QUIT: usize = 3;
+
+    const M_ALL: usize = 10;
+    /// One entry per style follows.
+    const M_STYLE: usize = 11;
+    const M_EARLIER: usize = 20;
+    const M_LATER: usize = 21;
+    const M_ZERO: usize = 22;
+    const M_TAP: usize = 23;
+    const M_GUESS: usize = 24;
+    const M_AUTOSTART: usize = 30;
+    const M_LOG: usize = 31;
+    const M_FOLDER: usize = 32;
+    const M_QUIT: usize = 40;
+
+    struct App {
+        shared: Arc<Shared>,
+        main: HWND,
+        layer: Option<Layer>,
+        monitors: Vec<Monitor>,
+        windows: Vec<HWND>,
+        /// Replaced windows, kept until the painter has let go of them.
+        retired: Vec<(u64, HWND)>,
+    }
+
+    /// Explorer broadcasts this message after (re)starting.
+    static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+    thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+
+    fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+        APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+    }
+
+    // ------------------------------------------------------------ files
+
+    fn folder() -> PathBuf {
+        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let d = base.join("LyricWall");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+
+    fn label(s: Style) -> &'static str {
+        match s {
+            Style::Pop => "Big pop words",
+            Style::Float => "Floating words",
+            Style::Tower => "Word tower",
+            Style::Playful => "Playful letters",
+            Style::Typed => "Typewriter and doodles",
+            Style::Wall => "Word wall",
+            Style::Spiral => "Spiral",
+        }
+    }
+
+    fn load() -> Prefs {
+        let t = std::fs::read_to_string(folder().join("settings.txt")).unwrap_or_default();
+        let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(|v| v.trim().to_string());
+        let yes = |k: &str| get(k).as_deref() != Some("no");
+        let show = get("show").and_then(|v| Style::ALL.into_iter().find(|s| s.key() == v)).map_or(Show::All, Show::Only);
+        let off = get("offset").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
+        Prefs { show, offset: off.clamp(-10.0, 10.0), guess: yes("guess_timing"), start_set: get("start_set").as_deref() == Some("yes") }
+    }
+
+    /// The demo leaves the saved settings alone.
+    static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn save(p: Prefs) {
+        if DEMO.load(Relaxed) {
+            return;
+        }
+        let show = match p.show {
+            Show::All => "all",
+            Show::Only(s) => s.key(),
+        };
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        let t = format!("show={show}\noffset={:.1}\nguess_timing={}\nstart_set={}\n", p.offset, yes(p.guess), yes(p.start_set));
+        let _ = std::fs::write(folder().join("settings.txt"), t);
+    }
+
+    fn start_log() {
+        let f = std::fs::File::create(folder().join("log.txt")).ok();
+        let f = Mutex::new((f, 0));
+        let _ = lyricwall::LOGGER.set(Box::new(move |s| {
+            #[cfg(feature = "dev")]
+            eprintln!("[{:7.2}] {s}", now());
+            let mut g = f.lock().unwrap_or_else(|e| e.into_inner());
+            g.1 += 1;
+            if g.1 < 5000 {
+                if let Some(f) = &mut g.0 {
+                    let _ = writeln!(f, "[{:9.2}] {s}", now());
+                }
+            }
+        }));
+    }
+
+    // ------------------------------------------------------------ start with Windows
+
+    const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    const NAME: PCWSTR = w!("LyricWall");
+
+    fn autostart() -> bool {
+        unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None).is_ok() }
+    }
+
+    /// The copy that Windows starts. It has a fixed place, so that the download can be
+    /// moved or deleted.
+    fn home() -> PathBuf {
+        folder().join("LyricWall.exe")
+    }
+
+    fn is_me(p: &std::path::Path) -> bool {
+        std::env::current_exe().is_ok_and(|me| me.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
+    }
+
+    /// Puts this version in its fixed place. Returns the file Windows should start.
+    fn settle() -> Option<PathBuf> {
+        let (me, home) = (std::env::current_exe().ok()?, home());
+        if is_me(&home) {
+            return Some(home);
+        }
+        let mine = std::fs::read(&me).ok()?;
+        for wait in [0, 300, 1000] {
+            // A version that has just quit can hold on to its file for a moment.
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            if std::fs::read(&home).is_ok_and(|b| b == mine) || std::fs::write(&home, &mine).is_ok() {
+                return Some(home);
+            }
+        }
+        log("start with Windows: could not make a copy, using this file");
+        // Opened from inside a zip file: this file is about to disappear.
+        (!me.starts_with(std::env::temp_dir())).then_some(me)
+    }
+
+    fn set_autostart(on: bool) {
+        unsafe {
+            if on {
+                let Some(p) = settle() else { return };
+                let v: Vec<u16> = format!("\"{}\"", p.display()).encode_utf16().chain([0]).collect();
+                let r = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(v.as_ptr() as *const c_void), v.len() as u32 * 2);
+                log(&format!("start with Windows: on ({r:?})"));
+            } else {
+                let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
+                log(&format!("start with Windows: off ({r:?})"));
+                if !is_me(&home()) {
+                    let _ = std::fs::remove_file(home());
+                }
+            }
+        }
+    }
+
+    /// Switches "Start with Windows" on the very first time. After that it only makes
+    /// sure that the version opened last is the one that starts.
+    fn refresh_autostart(p: &mut Prefs) {
+        if !p.start_set {
+            set_autostart(true);
+            if autostart() {
+                p.start_set = true;
+                save(*p);
+            }
+        } else if autostart() && !is_me(&home()) {
+            set_autostart(true);
+        }
+    }
+
+    // ------------------------------------------------------------ updating
+
+    /// Another LyricWall is running. If it is a different file, probably an older
+    /// version, ask it to quit and wait until it has.
+    unsafe fn take_over() -> bool {
+        // It may still be starting itself, for example right after signing in.
+        let mut found = None;
+        for _ in 0..40 {
+            found = FindWindowW(w!("LyricWallMain"), None).ok();
+            if found.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let Some(other) = found else { return false };
+        let mut pid = 0;
+        GetWindowThreadProcessId(other, Some(&mut pid));
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let mut b = [0u16; 1024];
+        let mut n = b.len() as u32;
+        let read = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n).is_ok();
+        let theirs = String::from_utf16_lossy(&b[..if read { n as usize } else { 0 }]);
+        let same = std::env::current_exe().is_ok_and(|me| theirs.eq_ignore_ascii_case(&me.to_string_lossy()));
+        let mut gone = false;
+        if read && !same {
+            let _ = PostMessageW(Some(other), WM_CLOSE, WPARAM(0), LPARAM(0));
+            gone = WaitForSingleObject(p, 8000) == WAIT_OBJECT_0;
+        }
+        let _ = CloseHandle(p);
+        gone
+    }
+
+    // ------------------------------------------------------------ wallpaper windows
+
+    impl App {
+        /// Makes sure there is one healthy window per monitor.
+        fn check(&mut self) {
+            let mons = desktop::monitors();
+            let fine = self.layer.is_some_and(|l| l.healthy(&self.windows)) && mons == self.monitors;
+            if fine || mons.is_empty() {
+                return;
+            }
+            let layer = desktop::find();
+            let mut wins = Vec::new();
+            if let Some(l) = &layer {
+                for m in &mons {
+                    if let Some(h) = make_window() {
+                        if l.adopt(h, m) {
+                            wins.push(h);
+                        } else {
+                            log(&format!("desktop: could not join ({})", windows::core::Error::from_thread()));
+                            unsafe {
+                                let _ = DestroyWindow(h);
+                            }
+                        }
+                    }
+                }
+            }
+            if wins.len() != mons.len() {
+                for h in wins.drain(..) {
+                    unsafe {
+                        let _ = DestroyWindow(h);
+                    }
+                }
+                if self.layer.is_some() || self.windows.is_empty() {
+                    log("desktop: not ready, will try again");
+                }
+                self.layer = None;
+            } else {
+                self.layer = layer;
+                log(&format!("desktop: {} monitor(s), {} layout", mons.len(), if layer.unwrap().raised { "24H2+" } else { "classic" }));
+            }
+            self.monitors = if self.layer.is_some() { mons } else { vec![] };
+            let screens = wins
+                .iter()
+                .zip(&self.monitors)
+                .map(|(h, m)| Screen {
+                    hwnd: h.0 as isize,
+                    full: m.full,
+                    work: m.work,
+                    size: ((m.full[2] - m.full[0]) as u32, (m.full[3] - m.full[1]) as u32),
+                })
+                .collect();
+            let id = self.shared.edit(|s| {
+                s.screens = screens;
+                s.screens_id += 1;
+                s.screens_id
+            });
+            let old = std::mem::replace(&mut self.windows, wins);
+            self.retired.extend(old.into_iter().map(|h| (id, h)));
+        }
+    }
+
+    fn make_window() -> Option<HWND> {
+        unsafe {
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("LyricWallScreen"), w!("LyricWall"), WS_POPUP, 0, 0, 16, 16, None, None, Some(instance()), None,
+            )
+            .ok()
+        }
+    }
+
+    fn instance() -> HINSTANCE {
+        unsafe { GetModuleHandleW(None).unwrap_or_default().into() }
+    }
+
+    unsafe extern "system" fn screen_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match m {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            _ => DefWindowProcW(h, m, w, l),
+        }
+    }
+
+    // ------------------------------------------------------------ tray
+
+    fn tray(main: HWND, add: bool) {
+        unsafe {
+            let mut n = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: main,
+                uID: 1,
+                uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                uCallbackMessage: WM_TRAY,
+                ..Default::default()
+            };
+            n.hIcon = LoadIconW(Some(instance()), PCWSTR(1 as *const u16))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                .unwrap_or_default();
+            for (d, s) in n.szTip.iter_mut().zip("LyricWall".encode_utf16()) {
+                *d = s;
+            }
+            let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &n);
+        }
+    }
+
+    fn menu(main: HWND) {
+        let Some((prefs, song, status, tappable)) = with(|a| {
+            let s = a.shared.lock();
+            let song = if !s.present {
+                "Waiting for Spotify".to_string()
+            } else {
+                format!("{} \u{2013} {}", s.title, s.artist)
+            };
+            let paused = s.paused_by.as_ref().filter(|_| !s.active).map(|a| format!("Paused while {a} fills the screen"));
+            let status = match s.lyrics {
+                _ if !s.present => "Play something to begin",
+                _ if paused.is_some() => paused.as_ref().unwrap(),
+                Lyrics::Idle | Lyrics::Searching => "Looking for lyrics\u{2026}",
+                Lyrics::WordSync => "Lyrics timed word by word",
+                Lyrics::LineSync => "Lyrics timed line by line",
+                Lyrics::OtherVersion => "Lyrics from another version, timing may be off",
+                Lyrics::Guessed => "Lyrics without times, so the timing is a guess",
+                Lyrics::Untimed => "LRCLIB has the words but no times",
+                Lyrics::Missing => "LRCLIB has no lyrics for this song",
+                Lyrics::Offline => "Could not reach LRCLIB",
+            }
+            .to_string();
+            let tappable = s.present && !s.lines.is_empty() && (cfg!(feature = "dev") || !DEMO.load(Relaxed));
+            (s.prefs, song, status, tappable)
+        }) else {
+            return;
+        };
+        unsafe {
+            let Ok(m) = CreatePopupMenu() else { return };
+            let add = |id: usize, text: &str, f: MENU_ITEM_FLAGS| {
+                let _ = AppendMenuW(m, MF_STRING | f, id, &HSTRING::from(text));
+            };
+            let tick = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+            let line = || {
+                let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+            };
+            let short: String = song.chars().take(60).collect::<String>().replace('&', "&&");
+            add(1, &short, MF_GRAYED);
+            add(2, &status.replace('&', "&&"), MF_GRAYED);
+            line();
+            add(M_ALL, "Everything (changes every few lines)", tick(prefs.show == Show::All));
+            for (i, st) in Style::ALL.into_iter().enumerate() {
+                add(M_STYLE + i, label(st), tick(prefs.show == Show::Only(st)));
+            }
+            line();
+            add(M_EARLIER, "Lyrics 0.1 s earlier", MF_UNCHECKED);
+            add(M_LATER, "Lyrics 0.1 s later", MF_UNCHECKED);
+            if prefs.offset.abs() > 0.01 {
+                let dir = if prefs.offset > 0.0 { "earlier" } else { "later" };
+                add(M_ZERO, &format!("Reset timing (now {:.1} s {dir})", prefs.offset.abs()), MF_UNCHECKED);
+            }
+            add(M_TAP, "Time this song by tapping\u{2026}", if tappable { MF_UNCHECKED } else { MF_GRAYED });
+            line();
+            add(M_GUESS, "Show lyrics that have no timing", tick(prefs.guess));
+            add(M_AUTOSTART, "Start with Windows", tick(autostart()));
+            add(M_FOLDER, "Add my own lyrics\u{2026}", MF_UNCHECKED);
+            add(M_LOG, "Open log", MF_UNCHECKED);
+            add(M_QUIT, "Quit", MF_UNCHECKED);
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            // Without this the menu would not close when clicking elsewhere.
+            let _ = SetForegroundWindow(main);
+            let c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, main, None);
+            let _ = DestroyMenu(m);
+            command(main, c.0 as usize);
+        }
+    }
+
+    fn command(main: HWND, id: usize) {
+        let edit = |f: &dyn Fn(&mut Prefs)| {
+            with(|a| {
+                let p = a.shared.edit(|s| {
+                    f(&mut s.prefs);
+                    s.prefs.offset = ((s.prefs.offset * 10.0).round() / 10.0).clamp(-10.0, 10.0);
+                    s.prefs
+                });
+                save(p);
+            });
+        };
+        match id {
+            M_ALL => edit(&|p| p.show = Show::All),
+            _ if (M_STYLE..M_STYLE + Style::ALL.len()).contains(&id) => edit(&|p| p.show = Show::Only(Style::ALL[id - M_STYLE])),
+            M_EARLIER => edit(&|p| p.offset += 0.1),
+            M_LATER => edit(&|p| p.offset -= 0.1),
+            M_ZERO => edit(&|p| p.offset = 0.0),
+            M_TAP => {
+                if let Some(shared) = with(|a| a.shared.clone()) {
+                    let s = shared.clone();
+                    let seek: Box<dyn Fn(f64)> = if DEMO.load(Relaxed) {
+                        Box::new(move |to| {
+                            s.edit(|s| {
+                                let r = Report { position: to, reported_at: Some(now()), stamp: (now() * 1e3) as i64, playing: true, duration: s.duration };
+                                s.clock.update(r, now());
+                            })
+                        })
+                    } else {
+                        Box::new(move |to| media::seek(&s, to))
+                    };
+                    tapwin::open(&shared, folder().join("lyrics"), seek);
+                }
+            }
+            M_GUESS => edit(&|p| p.guess = !p.guess),
+            M_FOLDER => unsafe {
+                let d = folder().join("lyrics");
+                let _ = std::fs::create_dir_all(&d);
+                ShellExecuteW(None, w!("open"), &HSTRING::from(d.as_os_str()), None, None, SW_SHOWNORMAL);
+            },
+            M_AUTOSTART => set_autostart(!autostart()),
+            M_LOG => unsafe {
+                ShellExecuteW(None, w!("open"), &HSTRING::from(folder().join("log.txt").as_os_str()), None, None, SW_SHOWNORMAL);
+            },
+            M_QUIT => quit(main),
+            _ => {}
+        }
+    }
+
+    fn quit(main: HWND) {
+        with(|a| a.shared.edit(|s| s.quit = true));
+        unsafe {
+            SetTimer(Some(main), T_QUIT, 3000, None); // in case the painter is stuck
+        }
+    }
+
+    unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match m {
+            WM_TRAY => {
+                if matches!(l.0 as u32 & 0xffff, WM_RBUTTONUP | WM_LBUTTONUP) {
+                    menu(h);
+                }
+            }
+            WM_TIMER if w.0 == T_QUIT => PostQuitMessage(0),
+            WM_STOPPED => PostQuitMessage(0),
+            WM_TIMER => {
+                if w.0 == T_LAYOUT {
+                    let _ = KillTimer(Some(h), T_LAYOUT);
+                }
+                with(|a| a.check());
+            }
+            WM_ADOPTED => {
+                with(|a| {
+                    a.retired.retain(|(id, win)| {
+                        let done = *id <= w.0 as u64;
+                        if done {
+                            let _ = DestroyWindow(*win);
+                        }
+                        !done
+                    })
+                });
+            }
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                // These come in bursts; act once things settle down.
+                SetTimer(Some(h), T_LAYOUT, 700, None);
+            }
+            WM_WTSSESSION_CHANGE => {
+                let lock = match w.0 as u32 {
+                    WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => Some(true),
+                    WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Some(false),
+                    _ => None,
+                };
+                if let Some(v) = lock {
+                    with(|a| a.shared.edit(|s| s.locked = v));
+                }
+            }
+            WM_CLOSE => quit(h),
+            // Test hook: menu commands without the menu.
+            #[cfg(feature = "dev")]
+            WM_COMMAND => command(h, w.0),
+            _ => {
+                if m != 0 && m == TASKBAR_CREATED.load(Relaxed) {
+                    log("Explorer restarted");
+                    tray(h, true);
+                    SetTimer(Some(h), T_LAYOUT, 700, None);
+                }
+                return DefWindowProcW(h, m, w, l);
+            }
+        }
+        LRESULT(0)
+    }
+
+    // ------------------------------------------------------------ demo
+
+    /// `LyricWall.exe --demo` shows all styles without needing Spotify.
+    fn demo(shared: &Arc<Shared>) {
+        const LENGTH: f64 = 76.0;
+        let song = lyrics::parse_lrc(include_str!("../tests/data/demo.lrc"), LENGTH).unwrap();
+        let full = lyrics::with_title(Some(&song), "LyricWall", "Demo", LENGTH);
+        let s = shared.clone();
+        std::thread::spawn(move || loop {
+            s.edit(|s| {
+                s.track += 1;
+                s.title = "LyricWall".into();
+                s.artist = "Demo".into();
+                s.present = true;
+                s.lyrics = Lyrics::LineSync;
+                s.duration = LENGTH;
+                s.lines = Arc::new(song.lines.iter().map(|l| l.text()).collect());
+                s.set_song(full.clone());
+                s.seed = seed("LyricWall", "Demo").wrapping_add(s.track as u32);
+                s.palette = lyricwall::art::invented(s.seed);
+                s.art_id += 1;
+                s.clock.new_track(Report { position: 0.0, reported_at: Some(now()), stamp: s.track as i64, playing: true, duration: LENGTH }, now());
+            });
+            #[cfg(feature = "dev")]
+            if std::env::var("LYRICWALL_TEST_PAUSE").is_ok() {
+                for (wait, playing) in [(6, false), (16, true)] {
+                    std::thread::sleep(std::time::Duration::from_secs(wait));
+                    s.edit(|s| s.clock.update(Report { position: 0.0, reported_at: None, stamp: s.track as i64, playing, duration: LENGTH }, now()));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(LENGTH as u64 - 1));
+        });
+    }
+
+    pub fn main() {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let is_demo = std::env::args().any(|a| a == "--demo");
+            let _one = CreateMutexW(None, false, w!("LyricWall.single"));
+            let running = GetLastError() == ERROR_ALREADY_EXISTS;
+            let replaced = running && take_over();
+            if running && !replaced {
+                MessageBoxW(None, w!("LyricWall is already running. Look for its icon near the clock."), w!("LyricWall"), MB_ICONINFORMATION);
+                return;
+            }
+            start_log();
+            TASKBAR_CREATED.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
+            log(concat!("LyricWall ", env!("CARGO_PKG_VERSION")));
+            if replaced {
+                log("took over from the copy that was running");
+            }
+            let mut prefs = load();
+            if is_demo {
+                DEMO.store(true, Relaxed);
+                prefs.show = Show::All;
+            }
+            if !is_demo {
+                refresh_autostart(&mut prefs);
+            }
+            let shared = Shared::new(prefs);
+
+            for (name, f) in [(w!("LyricWallMain"), main_proc as unsafe extern "system" fn(_, _, _, _) -> _), (w!("LyricWallScreen"), screen_proc)] {
+                RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(f), hInstance: instance(), lpszClassName: name, ..Default::default() });
+            }
+            // An ordinary (never shown) window, because message-only windows do not
+            // hear about display changes or Explorer restarts.
+            let Ok(main) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("LyricWallMain"), w!("LyricWall"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance()), None)
+            else {
+                return;
+            };
+            let _ = WTSRegisterSessionNotification(main, NOTIFY_FOR_THIS_SESSION);
+            APP.with(|a| {
+                *a.borrow_mut() = Some(App {
+                    shared: shared.clone(),
+                    main,
+                    layer: None,
+                    monitors: vec![],
+                    windows: vec![],
+                    retired: vec![],
+                })
+            });
+            tray(main, true);
+            with(|a| a.check());
+            SetTimer(Some(main), T_HEALTH, 2000, None);
+
+            let addr = main.0 as isize;
+            let post = move |msg: u32, w: u64| {
+                let _ = PostMessageW(Some(HWND(addr as *mut _)), msg, WPARAM(w as usize), LPARAM(0));
+            };
+            let s = shared.clone();
+            std::thread::spawn(move || {
+                painter::run(s, |id| post(WM_ADOPTED, id));
+                post(WM_STOPPED, 0);
+            });
+            if is_demo {
+                demo(&shared);
+                #[cfg(feature = "dev")]
+                if std::env::var("LYRICWALL_TEST_PORT").is_ok() {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    media::lyrics_only(&shared, 1, "LyricWall", "Demo");
+                }
+            } else {
+                media::start(shared.clone());
+            }
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            with(|a| {
+                tray(a.main, false);
+                for h in a.windows.drain(..).chain(a.retired.drain(..).map(|r| r.1)) {
+                    let _ = DestroyWindow(h);
+                }
+            });
+            log("bye");
+        }
+    }
+}
