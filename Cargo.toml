@@ -1,6 +1,6 @@
 [package]
 name = "lyricwall"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 description = "Synced lyrics as a live desktop wallpaper"
 
@@ -34,7 +34,7 @@ windows-core = "0.101" # needed by the "implement" macro
 windows-numerics = "0.101" # points, for Direct2D
 windows = { version = "0.101", features = [
     "Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams",
-    "Win32_Foundation", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+    "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging",
     "Win32_Media_Audio", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_Com",

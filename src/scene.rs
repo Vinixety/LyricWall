@@ -25,12 +25,14 @@ pub enum Style {
     Stack,
     Neon,
     Stars,
+    Shatter,
+    Chat,
 }
 
 impl Style {
-    pub const ALL: [Style; 13] = [
+    pub const ALL: [Style; 15] = [
         Style::Pop, Style::Float, Style::Tower, Style::Playful, Style::Typed, Style::Wall, Style::Spiral, Style::Book, Style::Marker,
-        Style::Loud, Style::Stack, Style::Neon, Style::Stars,
+        Style::Loud, Style::Stack, Style::Neon, Style::Stars, Style::Shatter, Style::Chat,
     ];
 
     /// These sit on a light background in the song's colour.
@@ -39,7 +41,7 @@ impl Style {
     }
     /// Short name for the settings file.
     pub fn key(self) -> &'static str {
-        ["pop", "float", "tower", "playful", "typed", "wall", "spiral", "book", "marker", "loud", "stack", "neon", "stars"][self as usize]
+        ["pop", "float", "tower", "playful", "typed", "wall", "spiral", "book", "marker", "loud", "stack", "neon", "stars", "shatter", "chat"][self as usize]
     }
 }
 
@@ -51,6 +53,8 @@ pub enum Face {
     Picture,
     /// Ordinary book letters.
     Book,
+    /// Letters as on a phone.
+    Chat,
 }
 
 /// Colours taken from the album art.
@@ -172,6 +176,20 @@ pub enum Fill {
     Ribbon,
     /// The uneven stripe of a highlighter pen.
     Pen,
+    /// Text in splinters: some are filled, of the others only the edge can be seen.
+    Shards,
+    /// A rectangle with rounded corners.
+    Card,
+    /// The album cover, with rounded corners as well.
+    Cover,
+    /// A vinyl record with light on it.
+    Record,
+}
+
+impl Fill {
+    pub fn is_text(self) -> bool {
+        matches!(self, Fill::Text | Fill::Shards)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -190,10 +208,11 @@ pub struct Quad {
     pub col_a: Rgba,
     pub col_b: Rgba,
     pub alpha: f32,
-    /// Extra softness: a blur of 2^soft texture pixels.
+    /// Extra softness: a blur of 2^soft texture pixels. Shards: how far apart they are.
     pub soft: f32,
     /// Text: how torn it looks. Ribbon: how much of it is core instead of glow.
-    /// Pen: which stripe it is.
+    /// Pen: which stripe it is. Card and cover: how round the corners are, 1 = completely.
+    /// Record: how strong the light on it is. Shards: which ones, and how many are filled.
     pub extra: f32,
 }
 
@@ -276,7 +295,11 @@ fn build_quad(
     }
     let reach = |k: usize| blur.iter().fold(0f32, |m, b| m.max(b[k].abs())) * 0.5 + 0.01;
     // Drawn shapes need room for their own smooth edge as well.
-    let edge = if fill == Fill::Text { 0.0 } else { 1.5 + if soft > 0.05 { soft.exp2() } else { 0.0 } };
+    let edge = match fill {
+        Fill::Text => 0.0,
+        Fill::Shards => soft * size[1],
+        _ => 1.5 + if soft > 0.05 { soft.exp2() } else { 0.0 },
+    };
     let m = [reach(0) + edge / ex[0].hypot(ex[1]).max(0.5), reach(1) + edge / ey[0].hypot(ey[1]).max(0.5)];
     let pos = Q.map(|q| {
         corner(t, [
@@ -346,6 +369,19 @@ pub struct Look {
     pub col: (Rgba, Rgba),
 }
 
+/// How a text is broken into splinters.
+#[derive(Clone, Copy)]
+pub struct Splinters {
+    pub seed: u32,
+    /// How many of them are filled, 0 to 1. Of the others only the letters' edges are
+    /// there, in the look's second colour.
+    pub full: f32,
+    /// The place (0 = left, 1 = right) around which they are filled last.
+    pub gap: f32,
+    /// How far they are from where they belong, in text heights.
+    pub apart: f32,
+}
+
 pub fn ink(col: Rgba) -> Look {
     Look { alpha: 1.0, soft: 0.0, col: (col, col) }
 }
@@ -359,6 +395,18 @@ impl Look {
     }
 }
 
+/// The time and the day, written the way Windows writes them, for the lock screen.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Today {
+    pub time: String,
+    pub date: String,
+    /// Fades before the picture is frozen, because then it would be wrong soon.
+    pub alpha: f32,
+}
+
+/// For whoever does not show the time.
+pub static NEVER: Today = Today { time: String::new(), date: String::new(), alpha: 0.0 };
+
 /// Collects one frame's quads for one monitor.
 pub struct Stage<'a> {
     pub v: View,
@@ -371,6 +419,7 @@ pub struct Stage<'a> {
     /// How large the lyrics are and how lively they move; 1 = as usual.
     pub size: f32,
     pub lively: f32,
+    pub today: &'a Today,
     pub out: Vec<Quad>,
 }
 
@@ -454,6 +503,22 @@ impl Stage<'_> {
     pub fn block(&mut self, fill: Fill, w: f32, h: f32, l: Look, at: &dyn Fn(f64) -> Pose) {
         let f = |t: f64, x: f32, y: f32| at(t).point(x - w * 0.5, y - h * 0.5);
         self.out.extend(build_quad(&self.v, 0, fill, [w, h], [0.0, 0.0, 1.0, 1.0], self.t, l.soft, l.alpha, l.col, &f));
+    }
+
+    /// Like `block`, with one more number for its shape.
+    pub fn form(&mut self, fill: Fill, w: f32, h: f32, extra: f32, l: Look, at: &dyn Fn(f64) -> Pose) {
+        let n = self.out.len();
+        self.block(fill, w, h, l, at);
+        self.out[n..].iter_mut().for_each(|q| q.extra = extra);
+    }
+
+    /// Draws a text that is one piece in splinters.
+    pub fn shards(&mut self, s: &Sprite, b: Splinters, l: Look, at: &dyn Fn(f64) -> Pose) {
+        let Some(g) = s.glyphs.first().copied() else { return };
+        let f = |t: f64, x: f32, y: f32| at(t).point(x - g.tex_w * 0.5, y - s.mid);
+        let uv = [g.tex_x / s.w, 0.0, (g.tex_x + g.tex_w) / s.w, 1.0];
+        let q = build_quad(&self.v, s.id, Fill::Shards, [g.tex_w, s.h], uv, self.t, b.apart.max(0.0), l.alpha, l.col, &f);
+        self.out.extend(q.map(|q| Quad { col_b: clear(q.col_b, b.gap.clamp(0.0, 1.0)), extra: (b.seed % 64) as f32 + b.full.clamp(0.0, 0.999), ..q }));
     }
 
     /// Like `sung`, but only the part between two heights (0 = top of the picture, 1 = bottom).

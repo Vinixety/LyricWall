@@ -52,6 +52,8 @@ pub struct Song {
     pub word_synced: bool,
     /// Title and artist as they are shown.
     pub title: Vec<String>,
+    /// How long the song is, or 0.
+    pub length: f64,
     pub breaks: Vec<Break>,
     /// Every line exactly as it is written.
     pub raw: Vec<String>,
@@ -474,6 +476,7 @@ pub fn with_title(song: Option<&Song>, title: &str, artist: &str, duration: f64)
     let tidy = |t: String| Line { words: plain(&t).split(' ').flat_map(parts).filter(|t| !t.is_empty()).map(|text| Word { text, start: 0.0, end: 0.0, more: vec![] }).collect() }.text();
     s.title = [simple_title(title), first_artist(artist)].into_iter().map(tidy).filter(|t| !t.is_empty()).collect();
     // Ad-libs alone do not end a break, they are shown at the side.
+    s.length = duration;
     s.breaks = breaks(&crate::adlibs::apart(&s).main, duration, if s.credit.is_some() { 1.5 } else { 3.0 });
     if let (Some(c), 2) = (&s.credit, s.title.len()) {
         s.title.push(c.text());

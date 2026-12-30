@@ -27,7 +27,7 @@ To preview LyricWall without Spotify, run `LyricWall.exe --demo` from a terminal
 | Freeze when an app fills the screen | On by default, see "When it pauses" |
 | Start with Windows | On from the first time you open LyricWall. Untick it and it stays off |
 | Update by itself | On by default, see "Updates" |
-| Look | "Everything" changes the look every few lines, in a different order for every song. Or stay with one: Big pop words, Floating words, Word tower, Playful letters, Typewriter and doodles, Word wall, Spiral, Book page, Marked paragraph, Loud cards, Stacked lines, Neon sentences, Constellations |
+| Look | Tick the looks you want. They take turns, a new one every few lines, in a different order for every song. "Everything" at the top ticks all 15 at once, and "Only" at the end of a line keeps just that one: Big pop words, Floating words, Word tower, Playful letters, Typewriter and doodles, Word wall, Spiral, Book page, Marked paragraph, Loud cards, Stacked lines, Neon sentences, Constellations, Shattered words, Lock screen chat |
 | Timing | Moves the lyrics 0.1 s earlier or later if everything feels off (Bluetooth headphones, for example). Click the time in the middle to reset it |
 | Lyric size | From 70 % to 140 % |
 | Movement | From calm to lively |
@@ -121,6 +121,8 @@ The wallpaper freezes: the last picture stays on your desktop and stands still. 
 
 Your normal wallpaper, which LyricWall never changes, comes back a few seconds after you close Spotify, or when you quit LyricWall.
 
+The clock in the look "Lock screen chat" fades out before the picture freezes, so it never shows a wrong time.
+
 Once every monitor is frozen LyricWall stops drawing and listening, releases the graphics card and hands its memory back to Windows. Only the plain picture is left. It also stops looking up lyrics.
 
 The window and the log both say which app is keeping it paused. While it runs, every other program gets the graphics card first.
@@ -153,4 +155,4 @@ The result is `target\release\LyricWall.exe`. `cargo test` runs the tests.
 
 - **Recognising singing:** `assets/ears.bin` is based on the "Baseline" model of [LyricsAlignment-Multilingual](https://github.com/jhuang448/LyricsAlignment-Multilingual) by Jiawen Huang and Emmanouil Benetos (MIT licence, text in `assets`). It was trained further on 59 and tested on 20 songs of [JamendoLyrics](https://github.com/f90/jamendolyrics). None of that music is part of LyricWall, but several of the songs have non-commercial licences, so please do not use `ears.bin` commercially.
 - **English pronunciation:** learned from the [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict) (licence in `assets`).
-- **Fonts,** all under the SIL Open Font License (texts in `assets`): LyricWall Sans, a modified Archivo Black. LyricWall Serif, a modified Abril Fatface. LyricWall Book, made from Source Serif 4. Pinyon Script, Latin letters only. Noto Emoji, only the little pictures the app uses. How they were changed is in `tools`. Letters these fonts lack, such as Cyrillic, come from the fonts in Windows.
+- **Fonts,** all under the SIL Open Font License (texts in `assets`): LyricWall Sans, a modified Archivo Black. LyricWall Serif, a modified Abril Fatface. LyricWall Book, made from Source Serif 4. LyricWall Chat, made from Inter. Pinyon Script, Latin letters only. Noto Emoji, only the little pictures the app uses. How they were changed is in `tools`. Letters these fonts lack, such as Cyrillic, come from the fonts in Windows.

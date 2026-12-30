@@ -2,12 +2,14 @@
 
 pub mod aside;
 pub mod book;
+pub mod chat;
 pub mod float;
 pub mod loud;
 pub mod marker;
 pub mod neon;
 pub mod playful;
 pub mod pop;
+pub mod shatter;
 pub mod solo;
 pub mod spiral;
 pub mod stack;
@@ -79,12 +81,54 @@ fn join(a: &mut Word, b: &Word) {
     a.end = b.end;
 }
 
-/// What the user picked in the menu.
+/// The looks that are ticked in the window; at least one. Several take turns.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Show {
-    /// All styles, changing every few lines.
-    All,
-    Only(Style),
+pub struct Show(u32);
+
+impl Show {
+    pub const ALL: Show = Show((1 << Style::ALL.len()) - 1);
+
+    pub fn only(s: Style) -> Show {
+        Show(1 << s as u32)
+    }
+
+    pub fn has(self, s: Style) -> bool {
+        self.0 & (1 << s as u32) != 0
+    }
+
+    /// Ticks or unticks a look. The last one stays.
+    pub fn flip(self, s: Style) -> Show {
+        let new = Show(self.0 ^ Show::only(s).0);
+        if new.0 == 0 { self } else { new }
+    }
+
+    pub fn styles(self) -> impl Iterator<Item = Style> {
+        Style::ALL.into_iter().filter(move |s| self.has(*s))
+    }
+
+    pub fn count(self) -> usize {
+        self.0.count_ones() as usize
+    }
+
+    /// Whoever turned off only a few looks also gets the new ones of later versions, so
+    /// then those few are written down instead.
+    pub fn write(self) -> String {
+        let list = |on: bool| Style::ALL.into_iter().filter(|s| self.has(*s) == on).map(Style::key).collect::<Vec<_>>().join(",");
+        match Style::ALL.len() - self.count() {
+            0 => "all".into(),
+            off if off < self.count() => format!("all but {}", list(false)),
+            _ => list(true),
+        }
+    }
+
+    pub fn read(text: &str) -> Show {
+        let (all, list) = text.trim().strip_prefix("all but ").map_or((false, text), |l| (true, l));
+        let named = list.split(',').filter_map(|k| Style::ALL.into_iter().find(|s| s.key() == k.trim())).fold(0, |b, s| b | Show::only(s).0);
+        match if all { Show::ALL.0 & !named } else { named } {
+            0 => Show::ALL,
+            b => Show(b),
+        }
+    }
 }
 
 enum Data {
@@ -95,6 +139,7 @@ enum Data {
     Loud(Vec<loud::Card>),
     Screens(Vec<stack::Screen>),
     Skies(Vec<stars::Sky>),
+    Talk(chat::Talk),
     Solo(solo::Solo),
 }
 
@@ -135,6 +180,7 @@ impl Data {
                 s.rows.iter_mut().flatten().for_each(|w| w.times(f));
             }),
             Data::Skies(s) => s.iter_mut().flat_map(|s| &mut s.words).for_each(|w| w.times(f)),
+            Data::Talk(c) => c.messages.iter_mut().flat_map(|m| &mut m.words).for_each(|w| w.times(f)),
             Data::Solo(s) => both(&mut s.start, &mut s.end, f),
         }
     }
@@ -161,7 +207,7 @@ impl Part {
     fn early(&self) -> f64 {
         match self.style {
             Some(Style::Book) => 0.36,
-            Some(Style::Pop) => 0.21,
+            Some(Style::Pop | Style::Chat) => 0.21,
             Some(Style::Loud) => 0.16,
             Some(Style::Typed) => 0.13,
             Some(Style::Playful) => 0.11,
@@ -205,8 +251,9 @@ pub struct Back {
     pub edge: f32,
     /// 1 = much darker towards the edges.
     pub shade: f32,
-    /// How bright the line of light around the screen is.
+    /// How bright the line of light around the screen is, and 1 = the same all around.
     pub rim: f32,
+    pub even: f32,
     /// The middle if only the edges glow, and how strongly they do.
     pub deep: Rgba,
     pub lift: f32,
@@ -224,15 +271,15 @@ impl Plan {
     pub fn for_monitor(song: &Song, seed: u32, show: Show, monitor: usize) -> Plan {
         let apart = apart(song);
         let lines = &apart.main;
-        let groups = split(lines, &song.breaks, show == Show::All);
-        let order = order(groups.len() + monitor * 3, seed).split_off(monitor * 3);
+        let groups = split(lines, &song.breaks, show.count() > 1);
+        let order = order(show, groups.len() + monitor * 3, seed).split_off(monitor * 3);
         let salt = seed;
         let seed = seed ^ (monitor as u32).wrapping_mul(0x51D7_348D);
         let mut parts = Vec::new();
         for (n, g) in groups.into_iter().enumerate() {
             let l: Vec<Line> = lines[g].iter().filter(|l| !l.words.is_empty()).cloned().collect();
             let Some(first) = l.first() else { continue };
-            let style = if let Show::Only(s) = show { s } else { order[n] };
+            let style = order[n];
             let seed = (rnd(seed, 1000 + n as u32) * 1e6) as u32;
             let start = first.words[0].start - LEAD;
             let data = match style {
@@ -246,6 +293,8 @@ impl Plan {
                 Style::Stack => Data::Screens(stack::screens(&l, 14, 3, seed)),
                 Style::Neon => Data::Screens(neon::marked(stack::screens(&l, 19, 2, u32::MAX), seed)),
                 Style::Stars => Data::Skies(stars::skies(&l, seed)),
+                Style::Shatter => Data::Screens(shatter::phrases(&l)),
+                Style::Chat => Data::Talk(chat::Talk::new(&l, song, seed)),
                 Style::Typed | Style::Spiral | Style::Book => Data::Lines(l),
             };
             parts.push(Part::new(Some(style), start, seed, data));
@@ -346,7 +395,7 @@ impl Plan {
         for f in [0.06, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95] {
             let t = a.start + (a.end - a.start) * f;
             let mut ghosts = aside::Ghosts(&mut *st.sp);
-            let mut main = Stage { v: st.v, t, pal: st.pal, sp: &mut ghosts, sound: st.sound, size: st.size, lively: st.lively, out: vec![] };
+            let mut main = Stage { v: st.v, t, pal: st.pal, sp: &mut ghosts, sound: st.sound, size: st.size, lively: st.lively, today: st.today, out: vec![] };
             self.draw(&mut main);
             // Of a wall of words only the bright row counts.
             let wall = self.parts.get(self.at(t).max(1) - 1).is_some_and(|p| p.style == Some(Style::Wall));
@@ -373,7 +422,7 @@ impl aside::Aside {
 
 impl Back {
     fn plain(pal: &Palette) -> Back {
-        Back { colours: pal.flow, fade: 0.0, light: pal.day, edge: 0.0, shade: 0.0, rim: 0.0, deep: pal.deep, lift: 1.15 - 0.15 * pal.own, top: 0.72 + 0.28 * pal.own }
+        Back { colours: pal.flow, fade: 0.0, light: pal.day, edge: 0.0, shade: 0.0, rim: 0.0, even: 0.0, deep: pal.deep, lift: 1.15 - 0.15 * pal.own, top: 0.72 + 0.28 * pal.own }
     }
 
     fn mix(&self, o: &Back, t: f32) -> Back {
@@ -385,6 +434,7 @@ impl Back {
             edge: m(self.edge, o.edge),
             shade: m(self.shade, o.shade),
             rim: m(self.rim, o.rim),
+            even: m(self.even, o.even),
             deep: mix4(self.deep, o.deep, t),
             lift: m(self.lift, o.lift),
             top: m(self.top, o.top),
@@ -412,6 +462,8 @@ impl Part {
             Some(Style::Tower) => Back { fade: 1.0, ..b },
             Some(Style::Stack) => Back { edge: 1.0, ..b },
             Some(Style::Neon | Style::Stars) => Back { colours: dim(pal.flow, 0.93), rim: 1.0, ..b },
+            Some(Style::Chat) => Back { colours: dim(pal.flow, 0.88).map(|c| mix4(c, clear(pal.deep, 1.0), 0.40 * own)), rim: 0.9, even: 1.0, ..b },
+            Some(Style::Shatter) => Back { colours: dim(pal.flow, 0.70), shade: shade(0.35), ..b },
             Some(Style::Book) => Back { colours: page(pal.light[0], 0.45), light, shade: shade(0.35), ..b },
             Some(Style::Marker) => Back { colours: page(pal.light[1], 0.5), light, shade: shade(1.0), ..b },
             Some(Style::Loud) => Back { colours: pal.flow.map(|c| mix4(pal.loud[0], c, own)), light, ..b },
@@ -428,8 +480,10 @@ impl Part {
             (Data::Cards(c), _) => playful::draw(st, c, self.seed),
             (Data::Loud(c), _) => loud::draw(st, c, self.seed),
             (Data::Screens(s), Style::Neon) => neon::draw(st, s, self.seed),
+            (Data::Screens(s), Style::Shatter) => shatter::draw(st, s, self.seed),
             (Data::Screens(s), _) => stack::draw(st, s, self.seed),
             (Data::Skies(s), _) => stars::draw(st, s, self.seed),
+            (Data::Talk(c), _) => chat::draw(st, c, self.seed),
             (Data::Words(w), Style::Tower) => tower::draw(st, w, self.seed),
             (Data::Words(w), Style::Wall) => wall::draw(st, w, self.seed),
             (Data::Words(w), Style::Marker) => marker::draw(st, w, self.seed),
@@ -458,8 +512,10 @@ fn leave(quads: &mut [Quad], u: f32, kind: u32) {
             p[0] = p[0] * k + dx * p[3];
             p[1] = p[1] * k + dy * p[3];
         }
-        if q.fill == Fill::Text {
-            q.soft = q.soft.max(4.0 * e);
+        match q.fill {
+            Fill::Text => q.soft = q.soft.max(4.0 * e),
+            Fill::Shards => q.soft += 0.4 * e,
+            _ => {}
         }
         q.alpha *= 1.0 - smooth(0.2, 1.0, u);
     }
@@ -487,9 +543,10 @@ fn split(lines: &[Line], breaks: &[Break], often: bool) -> Vec<std::ops::Range<u
     out
 }
 
-/// A shuffled order: never the same style twice in a row, never two light
-/// backgrounds in a row, and everything comes by before anything repeats.
-fn order(n: usize, seed: u32) -> Vec<Style> {
+/// A shuffled order: never the same style twice in a row, never two light backgrounds in
+/// a row, and everything comes by before anything repeats. With only a few looks some of
+/// that is impossible; then it is as good as it gets.
+fn order(show: Show, n: usize, seed: u32) -> Vec<Style> {
     let mut out: Vec<Style> = Vec::new();
     let mut salt = 0;
     let mut shuffle = |v: &mut Vec<Style>| {
@@ -499,27 +556,35 @@ fn order(n: usize, seed: u32) -> Vec<Style> {
             v.swap(i, j.min(i));
         }
     };
-    let black = |s: Style| matches!(s, Style::Stack | Style::Neon | Style::Stars);
+    let black = |s: Style| matches!(s, Style::Stack | Style::Neon | Style::Stars | Style::Chat);
+    // The black ones look alike, so they stay apart.
+    let alike = |a: Style, b: Style| if a == b { 100 } else { (black(a) && black(b)) as u32 };
+    let (light, dark): (Vec<_>, Vec<_>) = show.styles().partition(|s| s.light());
+    let (mut few, mut many) = if light.len() <= dark.len() { (light, dark) } else { (dark, light) };
     while out.len() < n {
-        let (mut light, mut dark): (Vec<_>, Vec<_>) = Style::ALL.into_iter().partition(|s| s.light());
-        shuffle(&mut light);
-        // The three black ones look alike, so they stay apart.
-        for _ in 0..40 {
-            shuffle(&mut dark);
-            let alike = |a: Style, b: Style| a == b || (black(a) && black(b));
-            if dark.windows(2).all(|p| !alike(p[0], p[1])) && out.last().is_none_or(|l| !alike(*l, dark[0])) {
+        shuffle(&mut few);
+        let mut best = (u32::MAX, vec![]);
+        for _ in 0..60 {
+            shuffle(&mut many);
+            let bad = out.last().iter().map(|l| alike(**l, many[0])).chain(many.windows(2).map(|p| alike(p[0], p[1]))).sum();
+            if bad < best.0 {
+                best = (bad, many.clone());
+            }
+            if bad == 0 {
                 break;
             }
         }
-        // Every light one goes in front of a dark one, so rounds always end dark.
-        let mut slots: Vec<Style> = dark.clone();
+        // Every one of the fewer kind goes in front of one of the other kind, so rounds
+        // always end with that.
+        let mut slots = best.1.clone();
         shuffle(&mut slots);
-        slots.truncate(light.len());
-        for d in dark {
-            if slots.contains(&d) {
-                out.extend(light.pop());
+        slots.truncate(few.len());
+        let mut rest = few.iter();
+        for s in best.1 {
+            if slots.contains(&s) {
+                out.extend(rest.next());
             }
-            out.push(d);
+            out.push(s);
         }
     }
     out.truncate(n);
@@ -561,6 +626,8 @@ mod tests {
         }
     }
 
+    static DAY: std::sync::LazyLock<Today> = std::sync::LazyLock::new(|| Today { time: "23:58".into(), date: "Wednesday, September 30".into(), alpha: 1.0 });
+
     fn demo() -> Song {
         with_title(Some(&parse_lrc(include_str!("../../tests/data/demo.lrc"), 76.0).unwrap()), "Paper Lanterns", "Someone", 76.0)
     }
@@ -571,7 +638,7 @@ mod tests {
         static PAL: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
         let mut sp = Fake(0);
         let sound = crate::sound::Sound { beat: 0.7, travel: t.max(0.0), ..crate::sound::Sound::calm(t.max(0.0)) };
-        let mut st = Stage { v, t, pal: *PAL.get_or_init(|| art::invented(4)), sp: &mut sp, sound, size, lively, out: vec![] };
+        let mut st = Stage { v, t, pal: *PAL.get_or_init(|| art::invented(4)), sp: &mut sp, sound, size, lively, today: &DAY, out: vec![] };
         let b = p.draw(&mut st);
         p.draw_asides(&mut st, &b);
         (st.out, b)
@@ -605,33 +672,35 @@ mod tests {
         ($($name:ident: $show:expr,)*) => { $(#[test] fn $name() { check_bounds($show) })* };
     }
     bounded! {
-        pop_is_bounded: Show::Only(Style::Pop),
-        float_is_bounded: Show::Only(Style::Float),
-        tower_is_bounded: Show::Only(Style::Tower),
-        playful_is_bounded: Show::Only(Style::Playful),
-        typed_is_bounded: Show::Only(Style::Typed),
-        wall_is_bounded: Show::Only(Style::Wall),
-        spiral_is_bounded: Show::Only(Style::Spiral),
-        book_is_bounded: Show::Only(Style::Book),
-        marker_is_bounded: Show::Only(Style::Marker),
-        loud_is_bounded: Show::Only(Style::Loud),
-        stack_is_bounded: Show::Only(Style::Stack),
-        neon_is_bounded: Show::Only(Style::Neon),
-        stars_is_bounded: Show::Only(Style::Stars),
-        mixed_is_bounded: Show::All,
+        pop_is_bounded: Show::only(Style::Pop),
+        float_is_bounded: Show::only(Style::Float),
+        tower_is_bounded: Show::only(Style::Tower),
+        playful_is_bounded: Show::only(Style::Playful),
+        typed_is_bounded: Show::only(Style::Typed),
+        wall_is_bounded: Show::only(Style::Wall),
+        spiral_is_bounded: Show::only(Style::Spiral),
+        book_is_bounded: Show::only(Style::Book),
+        marker_is_bounded: Show::only(Style::Marker),
+        loud_is_bounded: Show::only(Style::Loud),
+        stack_is_bounded: Show::only(Style::Stack),
+        neon_is_bounded: Show::only(Style::Neon),
+        stars_is_bounded: Show::only(Style::Stars),
+        shatter_is_bounded: Show::only(Style::Shatter),
+        chat_is_bounded: Show::only(Style::Chat),
+        mixed_is_bounded: Show::ALL,
     }
 
     #[test]
     fn something_is_always_on_screen_while_someone_sings() {
         let song = demo();
-        for show in Style::ALL.into_iter().map(Show::Only).chain([Show::All]) {
+        for show in Style::ALL.into_iter().map(Show::only).chain([Show::ALL]) {
             let p = Plan::new(&song, 5, show);
             for l in &song.lines {
                 for w in &l.words {
                     // By the time a word has been sung it must be up there.
                     let seen = [0.2, 0.3].iter().any(|d| {
                         let (q, _) = frame(&p, w.start + d, View { w: 2560.0, h: 1440.0 });
-                        q.iter().any(|q| q.fill == Fill::Text && q.alpha > 0.5 && on_screen(q))
+                        q.iter().any(|q| q.fill.is_text() && q.alpha * q.col_a[3] > 0.5 && on_screen(q))
                     });
                     assert!(seen, "{show:?}: nothing for {w:?}");
                 }
@@ -648,7 +717,7 @@ mod tests {
     fn far(a: &[Quad], b: &[Quad]) -> Option<f32> {
         let at = |q: &Quad, i: usize, k: usize| q.pos[i][k] / q.pos[i][3];
         let one = |a: &Quad, b: &Quad| (0..4).map(|i| (at(a, i, 0) - at(b, i, 0)).abs().max((at(a, i, 1) - at(b, i, 1)).abs())).fold(0.0, f32::max);
-        let pairs = a.iter().zip(b).filter(|(a, b)| a.alpha > 0.1 && b.alpha > 0.1 && a.fill == Fill::Text && b.fill == Fill::Text && (a.size[0] - b.size[0]).abs() < 1.0);
+        let pairs = a.iter().zip(b).filter(|(a, b)| a.alpha > 0.1 && b.alpha > 0.1 && a.fill.is_text() && b.fill.is_text() && (a.size[0] - b.size[0]).abs() < 1.0);
         (a.len() == b.len()).then(|| pairs.map(|(a, b)| one(a, b)).fold(0.0, f32::max))
     }
 
@@ -691,7 +760,7 @@ mod tests {
     }
 
     fn wait_all(from: usize) {
-        for (i, show) in Style::ALL.into_iter().map(Show::Only).chain([Show::All]).enumerate() {
+        for (i, show) in Style::ALL.into_iter().map(Show::only).chain([Show::ALL]).enumerate() {
             if i % 4 == from {
                 [3, 8].iter().for_each(|seed| wait(show, *seed));
             }
@@ -733,7 +802,7 @@ mod tests {
         for style in Style::ALL {
             let (mut over, mut all, mut worst) = (0.0f32, 0.0f32, (0.0, String::new()));
             for seed in [1, 2] {
-                let p = Plan::new(&song, seed, Show::Only(style));
+                let p = Plan::new(&song, seed, Show::only(style));
                 assert!(p.asides.len() > 15);
                 let mut sp = Fake(0);
                 for i in 0..p.asides.len() {
@@ -741,11 +810,11 @@ mod tests {
                     let (mut mine, mut n) = (0.0f32, 0.0f32);
                     for k in 1..7 {
                         let t = a.start + (a.end - a.start) * k as f64 / 7.0;
-                        let mut st = Stage { v, t, pal: art::invented(4), sp: &mut sp, sound: Default::default(), size: 1.0, lively: 1.0, out: vec![] };
+                        let mut st = Stage { v, t, pal: art::invented(4), sp: &mut sp, sound: Default::default(), size: 1.0, lively: 1.0, today: &DAY, out: vec![] };
                         let spot = p.spot(&mut st, i);
                         assert!(spot.rect()[0] > -v.w * 0.52 && spot.rect()[2] < v.w * 0.52 && spot.rect()[1] > -v.h * 0.5 && spot.rect()[3] < v.h * 0.5, "{style:?} {spot:?}");
                         let mut ghosts = aside::Ghosts(&mut *st.sp);
-                        let mut st = Stage { v, t, pal: st.pal, sp: &mut ghosts, sound: st.sound, size: 1.0, lively: 1.0, out: vec![] };
+                        let mut st = Stage { v, t, pal: st.pal, sp: &mut ghosts, sound: st.sound, size: 1.0, lively: 1.0, today: &DAY, out: vec![] };
                         p.draw(&mut st);
                         let r = spot.rect();
                         let cut = |o: &[f32; 4]| (r[2].min(o[2]) - r[0].max(o[0])).max(0.0) * (r[3].min(o[3]) - r[1].max(o[1])).max(0.0) / (spot.w * spot.h);
@@ -791,7 +860,7 @@ mod tests {
         let n = Style::ALL.len();
         let mut firsts = std::collections::HashSet::new();
         for seed in 0..300 {
-            let o = order(4 * n, seed);
+            let o = order(Show::ALL, 4 * n, seed);
             for p in o.windows(2) {
                 assert!(p[0] != p[1] && !(p[0].light() && p[1].light()), "{seed}: {o:?}");
             }
@@ -799,7 +868,7 @@ mod tests {
                 assert!(o[..2 * n].iter().filter(|x| **x == s).count() == 2, "{s:?} is missing");
             }
             // The start of the song looks the same before and after the lyrics arrive.
-            assert_eq!(order(3, seed), o[..3]);
+            assert_eq!(order(Show::ALL, 3, seed), o[..3]);
             firsts.insert(o[0]);
             // Neighbouring monitors.
             let same = o[..3 * n].iter().zip(&o[3..]).filter(|(a, b)| a == b).count();
@@ -809,20 +878,61 @@ mod tests {
     }
 
     #[test]
+    fn only_ticked_styles_take_turns() {
+        for seed in 1..3000u32 {
+            let show = (0..Style::ALL.len()).filter(|i| rnd(seed, *i as u32) < rnd(seed, 99)).fold(None, |s: Option<Show>, i| {
+                Some(s.map_or(Show::only(Style::ALL[i]), |s| s.flip(Style::ALL[i])))
+            });
+            let Some(show) = show else { continue };
+            let n = show.count();
+            let o = order(show, 3 * n + 2, seed);
+            assert_eq!(o.len(), 3 * n + 2);
+            for round in o.chunks_exact(n) {
+                assert!(show.styles().all(|s| round.contains(&s)), "{o:?}");
+            }
+            assert!(n == 1 || o.windows(2).all(|p| p[0] != p[1]), "twice in a row: {o:?}");
+            let light = show.styles().filter(|s| s.light()).count();
+            assert!(2 * light > n || o.windows(2).all(|p| !(p[0].light() && p[1].light())), "two light ones: {o:?}");
+        }
+    }
+
+    #[test]
+    fn ticks_are_remembered() {
+        for s in Style::ALL {
+            // As older versions wrote it.
+            assert_eq!(Show::read(s.key()), Show::only(s));
+            // The last one cannot be turned off.
+            assert_eq!(Show::only(s).flip(s), Show::only(s));
+            assert_eq!(Show::ALL.flip(s).flip(s), Show::ALL);
+            assert!(!Show::ALL.flip(s).has(s) && Show::ALL.flip(s).count() == Style::ALL.len() - 1);
+        }
+        for bits in 1..=Show::ALL.0 {
+            assert_eq!(Show::read(&Show(bits).write()), Show(bits));
+        }
+        assert_eq!(Show::ALL.write(), "all");
+        assert_eq!(Show::ALL.flip(Style::Neon).flip(Style::Loud).write(), "all but loud,neon");
+        assert_eq!(Show::only(Style::Pop).flip(Style::Stars).write(), "pop,stars");
+        for odd in ["", "all", "nonsense", "all but ", "all but nonsense"] {
+            assert_eq!(Show::read(odd), Show::ALL, "{odd}");
+        }
+        assert_eq!(Show::read("nonsense, wall "), Show::only(Style::Wall));
+    }
+
+    #[test]
     fn parts_cover_the_song_and_change_often() {
         let song = demo();
-        let p = Plan::new(&song, 9, Show::All);
+        let p = Plan::new(&song, 9, Show::ALL);
         assert!((6..=14).contains(&p.parts.len()), "{}", p.parts.len());
         for w in p.parts.windows(2).filter(|w| w[0].start > 0.0) {
             assert!((3.0..17.0).contains(&(w[1].start - w[0].start)));
         }
         // Lines that never pause still get cut.
         let fast: String = (0..60).map(|i| format!("[{:02}:{:02}.00]one two three four\n", i / 60, i % 60)).collect();
-        assert!(Plan::new(&parse_lrc(&fast, 62.0).unwrap(), 1, Show::All).parts.len() >= 7);
-        let only = Plan::new(&song, 9, Show::Only(Style::Wall));
+        assert!(Plan::new(&parse_lrc(&fast, 62.0).unwrap(), 1, Show::ALL).parts.len() >= 7);
+        let only = Plan::new(&song, 9, Show::only(Style::Wall));
         assert!(only.parts.iter().all(|p| p.style.is_none_or(|s| s == Style::Wall)));
         assert_eq!(only.parts.len(), 2 * song.breaks.len() - only.parts[0].style.is_none() as usize);
-        assert!(Plan::new(&Song::default(), 9, Show::All).parts.is_empty());
+        assert!(Plan::new(&Song::default(), 9, Show::ALL).parts.is_empty());
     }
 
     #[test]
@@ -834,7 +944,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for seed in 0..12 {
             for monitor in 0..2 {
-                let p = Plan::for_monitor(&song, seed, Show::All, monitor);
+                let p = Plan::for_monitor(&song, seed, Show::ALL, monitor);
                 let kinds: Vec<solo::Kind> = p.parts.iter().filter_map(|p| if let Data::Solo(s) = &p.data { Some(s.kind) } else { None }).collect();
                 assert_eq!(kinds.len(), 9);
                 for w in kinds.windows(2) {
@@ -847,8 +957,8 @@ mod tests {
         assert_eq!(seen.len(), 4);
         // Until the lyrics arrive the whole song counts as one instrumental, and the
         // start must look the same before and after.
-        let before = Plan::new(&with_title(None, "Title", "Artist", 230.0), 5, Show::All);
-        let after = Plan::new(&song, 5, Show::All);
+        let before = Plan::new(&with_title(None, "Title", "Artist", 230.0), 5, Show::ALL);
+        let after = Plan::new(&song, 5, Show::ALL);
         let v = View { w: 2560.0, h: 1440.0 };
         let (a, b) = (frame(&before, 2.0, v), frame(&after, 2.0, v));
         assert_eq!(a.1, b.1);
@@ -860,7 +970,7 @@ mod tests {
     fn something_moves_while_nobody_sings() {
         let song = with_title(None, "Somebody That I Used to Know", "Gotye", 230.0);
         for seed in 0..8 {
-            let p = Plan::new(&song, seed, Show::All);
+            let p = Plan::new(&song, seed, Show::ALL);
             for t in [0.6, 3.0, 7.0, 49.0, 53.0, 120.0, 229.0] {
                 let (q, _) = frame(&p, t, View { w: 2560.0, h: 1440.0 });
                 assert!(q.iter().filter(|q| q.alpha > 0.15 && on_screen(q)).count() > 10, "{seed} {t}");

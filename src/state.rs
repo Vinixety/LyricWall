@@ -33,7 +33,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { show: Show::All, offset: 0.0, guess: true, start_set: false, hear: true, study: false, update: true, share: true, pause: true, taste: Taste::default() }
+        Prefs { show: Show::ALL, offset: 0.0, guess: true, start_set: false, hear: true, study: false, update: true, share: true, pause: true, taste: Taste::default() }
     }
 }
 

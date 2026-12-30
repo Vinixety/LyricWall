@@ -5,7 +5,6 @@ fn main() {}
 
 #[cfg(windows)]
 fn main() {
-    use lyricwall::scene::Style;
     use lyricwall::styles::{seed, Plan, Show};
     use lyricwall::{art, gfx, lyrics};
     use std::io::Write;
@@ -13,7 +12,7 @@ fn main() {
     let _ = lyricwall::LOGGER.set(Box::new(|s| eprintln!("{s}")));
     let a: Vec<String> = std::env::args().collect();
     let n = |i: usize| a[i].parse::<f64>().unwrap();
-    let show = Style::ALL.into_iter().find(|s| s.key() == a[1]).map_or(Show::All, Show::Only);
+    let show = Show::read(&a[1]);
     let (w, h) = (n(2) as u32, n(3) as u32);
     let mut song = lyrics::parse_lrc(&std::fs::read_to_string(&a[4]).unwrap(), 76.0).unwrap();
     // LRC files with this mark are drawn as if they came from Unison.
@@ -37,7 +36,9 @@ fn main() {
     // An eleventh one gives lines of the settings file, for example "background=navy;size=80".
     let settings = a.get(11).cloned().unwrap_or_default();
     let taste = lyricwall::theme::Taste::read(|k| settings.split(';').find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::to_string));
-    let mut r = gfx::Renderer::new(taste.colours(&art::palette(&art::Image { w: dims[0], h: dims[1], px }, seed), seed)).unwrap();
+    let cover = art::Image { w: dims[0], h: dims[1], px };
+    let mut r = gfx::Renderer::new(taste.colours(&art::palette(&cover, seed), seed)).unwrap();
+    let today = lyricwall::scene::Today { time: "3:27".into(), date: "Sunday, December 20".into(), alpha: 1.0 };
     // Pictures for looking at are complete; for measuring, everything is as in the program.
     if a[6] != "-" {
         r.patience = std::time::Duration::from_secs(10);
@@ -94,7 +95,7 @@ fn main() {
             let spin = [pos as f32 * 3.49, 3.49 / 60.0];
             r.draw_study(&s, &gfx::Moment { pages: &pages, pos, clock: pos, now: pos, through: (pos / 76.0) as f32, spin, cover: Some((n, n.saturating_sub(7), since)), adlibs: true }).unwrap();
         } else {
-            r.draw(&s, &gfx::Frame { plan: &plan, pos, clock: 40.0 + pos * taste.pace(), now: 40.0 + pos, sound, taste });
+            r.draw(&s, &gfx::Frame { plan: &plan, pos, clock: 40.0 + pos * taste.pace(), now: 40.0 + pos, sound, taste, today: &today, cover: Some((1, &cover)) });
         }
         r.end_frame();
         let took = c.elapsed();

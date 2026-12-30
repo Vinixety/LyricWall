@@ -11,6 +11,7 @@ use windows::core::{w, BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_MONTHDAY, ENUM_DATE_FORMATS_FLAGS, TIME_NOSECONDS, TIME_NOTIMEMARKER};
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -28,6 +29,25 @@ pub struct Layer {
 pub struct Monitor {
     pub full: [i32; 4],
     pub work: [i32; 4],
+}
+
+/// The time and the day in the way and the language that are set in Windows, for example
+/// "3:27" and "Sunday, December 20".
+pub fn today() -> (String, String) {
+    let text = |n: i32, b: &[u16]| String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize]).trim().to_string();
+    let date = |flags: ENUM_DATE_FORMATS_FLAGS, form: windows::core::PCWSTR| {
+        let mut b = [0u16; 80];
+        text(unsafe { GetDateFormatEx(None, flags, None, form, Some(&mut b), None) }, &b)
+    };
+    let mut b = [0u16; 80];
+    let time = text(unsafe { GetTimeFormatEx(None, TIME_NOSECONDS | TIME_NOTIMEMARKER, None, None, Some(&mut b)) }, &b);
+    let day = date(DATE_MONTHDAY, windows::core::PCWSTR::null());
+    let day = if day.is_empty() { date(Default::default(), w!("d MMMM")) } else { day };
+    let mut name = date(Default::default(), w!("dddd"));
+    if let Some(c) = name.chars().next() {
+        name.replace_range(..c.len_utf8(), &c.to_uppercase().to_string());
+    }
+    (time, format!("{name}, {day}"))
 }
 
 fn child(parent: Option<HWND>, after: Option<HWND>, class: windows::core::PCWSTR) -> HWND {

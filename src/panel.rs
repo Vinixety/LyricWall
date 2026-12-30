@@ -66,8 +66,12 @@ pub enum Id {
     Study,
     Tick(Tick),
     Look,
-    /// An entry in the list of looks.
+    /// A line in the list of looks. The first one ticks everything.
     Choice(usize),
+    /// "Only this one", at the end of such a line.
+    Just(usize),
+    /// Closes the list.
+    Done,
     Earlier,
     OnTime,
     Later,
@@ -107,14 +111,17 @@ pub const GROUNDS: [Ground; 5] = [Ground::White, Ground::Creme, Ground::Navy, Gr
 /// "Everything", then one entry per look.
 pub const LOOKS: usize = Style::ALL.len() + 1;
 
-pub fn look(i: usize) -> Show {
-    if i == 0 { Show::All } else { Show::Only(Style::ALL[(i - 1).min(Style::ALL.len() - 1)]) }
+/// The look on line `i`; none on the first.
+pub fn look(i: usize) -> Option<Style> {
+    Style::ALL.get(i.checked_sub(1)?).copied()
 }
 
-pub fn look_name(i: usize) -> &'static str {
-    match look(i) {
-        Show::All => "Everything, always changing",
-        Show::Only(s) => label(s),
+/// What the closed list says.
+pub fn look_text(show: Show) -> String {
+    match show.count() {
+        n if n == Style::ALL.len() => "Everything, always changing".into(),
+        1 => show.styles().map(label).collect(),
+        n => format!("{n} of {} looks, taking turns", Style::ALL.len()),
     }
 }
 
@@ -133,6 +140,8 @@ pub fn label(s: Style) -> &'static str {
         Style::Stack => "Stacked lines",
         Style::Neon => "Neon sentences",
         Style::Stars => "Constellations",
+        Style::Shatter => "Shattered words",
+        Style::Chat => "Lock screen chat",
     }
 }
 
@@ -219,9 +228,13 @@ pub const MOTION_LABEL: Rect = [396.0, 562.0, 480.0, 596.0];
 pub const FOOT: f32 = 612.0;
 /// The size of the links' letters.
 pub const SMALL: f32 = 12.5;
-/// The list of looks.
-pub const CHOICES: Rect = [100.0, 98.0, 368.0, 512.0];
-const CHOICE: f32 = 28.6;
+/// The list of looks: "Everything", two columns, and a last line.
+pub const CHOICES: Rect = [28.0, 160.0, 504.0, 510.0];
+/// Where the two lines across it are.
+pub const RULES: [f32; 2] = [208.0, 456.0];
+const CHOICE: f32 = 29.0;
+/// The sentence at the bottom of the list.
+pub const HINT: Rect = [44.0, 460.0, 390.0, 506.0];
 /// How far the knob of a slider stays away from its ends.
 pub const KNOB: f32 = 8.0;
 
@@ -291,8 +304,10 @@ impl Panel {
         self.pick.unwrap_or_else(|| hsv(self.colour(self.role)))
     }
 
-    pub fn chosen(&self) -> usize {
-        (0..LOOKS).find(|i| look(*i) == self.f.prefs.show).unwrap_or(0)
+    /// Is line `i` of the list of looks ticked?
+    pub fn chosen(&self, i: usize) -> bool {
+        let show = self.f.prefs.show;
+        look(i).map_or(show == Show::ALL, |s| show.has(s))
     }
 
     pub fn ticked(&self, t: Tick) -> bool {
@@ -314,10 +329,15 @@ impl Panel {
         let mut out = Vec::with_capacity(64);
         let mut add = |id: Id, r: Rect, on: bool| out.push(Item { id, r, on });
         if self.list {
-            for i in 0..LOOKS {
-                let y = CHOICES[1] + 6.8 + i as f32 * CHOICE;
-                add(Id::Choice(i), [CHOICES[0] + 6.0, y, CHOICES[2] - 6.0, y + CHOICE], true);
+            let (x0, x1, half) = (CHOICES[0] + 8.0, CHOICES[2] - 8.0, (LOOKS - 1).div_ceil(2));
+            add(Id::Choice(0), [x0, CHOICES[1] + 7.0, x1, RULES[0] - 5.0], true);
+            let wide = (x1 - x0) * 0.5;
+            for i in 1..LOOKS {
+                let (x, y) = (x0 + ((i - 1) / half) as f32 * wide, RULES[0] + 8.0 + ((i - 1) % half) as f32 * CHOICE);
+                add(Id::Choice(i), [x, y, x + wide - 44.0, y + CHOICE], true);
+                add(Id::Just(i), [x + wide - 44.0, y, x + wide - 2.0, y + CHOICE], true);
             }
+            add(Id::Done, [x1 - 80.0, RULES[1] + 10.0, x1 - 4.0, RULES[1] + 44.0], true);
             return out;
         }
         for (i, b) in [Button::Back, Button::Play, Button::Next].into_iter().enumerate() {
@@ -481,17 +501,16 @@ impl Panel {
             Id::Look => {
                 self.list = true;
                 if self.focus.is_some() {
-                    self.focus = Some(Id::Choice(self.chosen()));
+                    self.focus = Some(Id::Choice(0));
                 }
                 None
             }
-            Id::Choice(i) => {
-                self.list = false;
-                if self.focus.is_some() {
-                    self.focus = Some(Id::Look);
-                }
-                // Study mode would hide the new look.
-                self.prefs(true, |p| (p.show, p.study) = (look(i), false))
+            Id::Choice(i) => self.prefs(true, |p| p.show = look(i).map_or(Show::ALL, |s| p.show.flip(s))),
+            // Study mode would hide the look that was asked for.
+            Id::Just(i) => look(i).and_then(|s| self.prefs(true, |p| (p.show, p.study) = (Show::only(s), false))),
+            Id::Done => {
+                self.close();
+                None
             }
             Id::Earlier => self.offset(0.1),
             Id::Later => self.offset(-0.1),
@@ -533,12 +552,26 @@ impl Panel {
         }
     }
 
+    /// Closes the list of looks.
+    fn close(&mut self) {
+        self.list = false;
+        if self.focus.is_some() {
+            self.focus = Some(Id::Look);
+        }
+    }
+
     fn offset(&mut self, by: f64) -> Option<Act> {
         self.prefs(true, |p| p.offset = ((p.offset + by) * 10.0).round().clamp(-100.0, 100.0) / 10.0)
     }
 
     pub fn key(&mut self, items: &[Item], k: Key) -> Option<Act> {
         let usable: Vec<Id> = items.iter().filter(|i| i.on).map(|i| i.id).collect();
+        // Up and down go from line to line in the list of looks, Tab goes everywhere.
+        let lines = self.list && matches!(k, Key::Up | Key::Down);
+        let usable: Vec<Id> = usable.into_iter().filter(|i| !lines || !matches!(i, Id::Just(_))).collect();
+        if let (true, Some(Id::Just(i))) = (lines, self.focus) {
+            self.focus = Some(Id::Choice(i));
+        }
         let at = usable.iter().position(|i| Some(*i) == self.focus);
         let go = |by: isize| {
             let n = usable.len() as isize;
@@ -556,7 +589,8 @@ impl Panel {
         };
         match (k, self.focus) {
             (Key::Escape, _) if self.list => {
-                (self.list, self.focus) = (false, Some(Id::Look));
+                self.focus = Some(Id::Look);
+                self.close();
             }
             (Key::Escape, _) if self.pick.is_some() => self.pick = None,
             (Key::Escape, _) => return Some(Act::Close),
@@ -796,7 +830,7 @@ mod tests {
                 let mut p = Panel::new(Facts { learned, ..facts() });
                 p.list = list;
                 let items = p.items(&wide);
-                assert_eq!(items.len(), if list { LOOKS } else { 49 + learned as usize });
+                assert_eq!(items.len(), if list { 2 * LOOKS } else { 49 + learned as usize });
                 for (i, a) in items.iter().enumerate() {
                     assert!(a.r[0] >= 10.0 && a.r[1] >= 10.0 && a.r[2] <= SIZE[0] - 10.0 && a.r[3] <= SIZE[1] - 8.0, "{a:?}");
                     assert!(a.r[2] - a.r[0] >= 16.0 && a.r[3] - a.r[1] >= 16.0, "{a:?}");
@@ -861,11 +895,28 @@ mod tests {
         assert!(!p.ticked(Tick::Share) && !p.items(&wide).iter().any(|i| i.id == Id::Tick(Tick::Share) && i.on));
         click(&mut p, Id::Study);
         assert!(p.f.prefs.study);
-        // The list of looks: open it, pick one, and it closes.
+        // The list of looks stays open while looks are ticked and unticked.
+        assert_eq!(p.f.prefs.show, Show::ALL);
         assert_eq!(click(&mut p, Id::Look), None);
-        assert!(p.list);
-        click(&mut p, Id::Choice(8));
-        assert!(!p.list && !p.f.prefs.study && p.chosen() == 8 && p.f.prefs.show == Show::Only(Style::ALL[7]));
+        for i in [3, 8, 15] {
+            assert!(p.chosen(0) && p.chosen(i) || i != 3);
+            assert!(matches!(click(&mut p, Id::Choice(i)), Some(Act::Prefs(_, true))));
+            assert!(p.list && !p.chosen(0) && !p.chosen(i) && p.chosen(4));
+        }
+        assert!(p.f.prefs.study && look_text(p.f.prefs.show).starts_with("12 of 15"));
+        // Everything is on again with one click.
+        click(&mut p, Id::Choice(0));
+        assert!((0..LOOKS).all(|i| p.chosen(i)));
+        assert_eq!(click(&mut p, Id::Choice(0)), None);
+        // Only one, which also leaves study mode; the last tick cannot go.
+        click(&mut p, Id::Just(8));
+        assert_eq!((p.f.prefs.show, p.f.prefs.study, p.list), (Show::only(Style::ALL[7]), false, true));
+        assert_eq!(click(&mut p, Id::Choice(8)), None);
+        assert!(p.chosen(8) && look_text(p.f.prefs.show) == label(Style::ALL[7]));
+        click(&mut p, Id::Choice(1));
+        assert_eq!(p.f.prefs.show, Show::only(Style::ALL[7]).flip(Style::ALL[0]));
+        click(&mut p, Id::Done);
+        assert!(!p.list);
         click(&mut p, Id::Look);
         let items = p.items(&wide);
         assert_eq!(p.press(&items, 700.0, 630.0), None);
@@ -922,7 +973,18 @@ mod tests {
         p.key(&items, Key::Down);
         p.key(&items, Key::Down);
         assert!(p.key(&items, Key::Enter).is_some());
-        assert_eq!((p.chosen(), p.focus, p.list), (2, Some(Id::Look), false));
+        assert_eq!((p.chosen(2), p.focus, p.list), (false, Some(Id::Choice(2)), true));
+        p.key(&items, Key::Tab);
+        assert_eq!(p.focus, Some(Id::Just(2)));
+        p.key(&items, Key::Enter);
+        assert_eq!(p.f.prefs.show, Show::only(Style::ALL[1]));
+        p.key(&items, Key::Up);
+        assert_eq!(p.focus, Some(Id::Choice(1)));
+        p.key(&items, Key::Up);
+        p.key(&items, Key::Up);
+        assert_eq!(p.focus, Some(Id::Done));
+        p.key(&items, Key::Escape);
+        assert_eq!((p.focus, p.list), (Some(Id::Look), false));
         let items = p.items(&wide);
         p.focus = Some(Id::Size);
         p.key(&items, Key::Right);

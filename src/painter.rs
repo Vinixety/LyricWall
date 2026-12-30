@@ -4,6 +4,7 @@
 use crate::gfx::{Frame, Moment, Renderer, Surface, PATIENCE};
 use crate::pause::{blocks, Gate, COOLDOWN};
 use crate::learn::{Live, Pace};
+use crate::scene::Today;
 use crate::sound::Sound;
 use crate::state::{now, Screen, Shared};
 use crate::styles::{Plan, Show};
@@ -231,6 +232,8 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
     let mut ears = Ears::default();
     let mut desk = Desk::default();
     let mut pace = Pace::default();
+    // The time and the day, and when Windows was asked for them.
+    let (mut today, mut told) = (Today::default(), f64::MIN);
     // Study mode as it is shown, how far the change has come, and whether it works here.
     let (mut study_on, mut dip, mut no_desk) = (shared.lock().prefs.study, 1.0f64, false);
 
@@ -272,7 +275,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
         let at = s.clock.position(begin);
         let through = if s.duration > 1.0 { (at / s.duration).clamp(0.0, 1.0) } else { 0.0 };
         let playing = s.clock.playing();
-        let cover = s.cover.clone().filter(|_| prefs.study);
+        let cover = s.cover.clone();
         drop(s);
 
         // Once there is a picture, it stays for as long as Spotify is open.
@@ -412,7 +415,7 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
                 desk = Desk::default();
             }
         }
-        if let Some((track, img)) = &cover {
+        if let Some((track, img)) = cover.as_ref().filter(|_| prefs.study) {
             desk.pile.show(*track, cur_art, img, begin);
         }
         if study_on {
@@ -429,6 +432,10 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
                     }
                 }
             }
+        }
+        if begin - told > 0.5 {
+            told = begin;
+            (today.time, today.date) = desktop::today();
         }
         let sound = ears.step(begin, dt * ease, playing, prefs.hear);
         // The words wait for the singer.
@@ -488,7 +495,10 @@ pub fn run(shared: Arc<Shared>, live: Arc<Live>, mut before: bool, adopted: impl
                 }
                 let plan = &mut p.plan.as_mut().unwrap().1;
                 plan.follow(&pace.timing, pos);
-                r.draw(s, &Frame { plan, pos, clock: flow, now: begin, sound, taste });
+                // A picture that stands still must not show the time.
+                today.alpha = if p.live { ease as f32 } else { 0.0 };
+                let cover = cover.as_ref().map(|c| (cur_art, &*c.1));
+                r.draw(s, &Frame { plan, pos, clock: flow, now: begin, sound, taste, today: &today, cover });
             }
             p.melt = p.melt.take().filter(|m| p.live && m.1 < 1.0);
             if let Some((v, e)) = &mut p.melt {

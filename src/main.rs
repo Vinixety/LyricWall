@@ -15,7 +15,6 @@ fn main() {
 mod app {
     use lyricwall::clock::Report;
     use lyricwall::desktop::{self, Layer, Monitor};
-    use lyricwall::scene::Style;
     use lyricwall::state::{now, Lyrics, Prefs, Screen, Shared};
     use lyricwall::styles::{seed, Show};
     use lyricwall::theme::{bytes, Taste};
@@ -97,7 +96,7 @@ mod app {
         let t = std::fs::read_to_string(folder().join("settings.txt")).unwrap_or_default();
         let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(|v| v.trim().to_string());
         let yes = |k: &str| get(k).as_deref() != Some("no");
-        let show = get("show").and_then(|v| Style::ALL.into_iter().find(|s| s.key() == v)).map_or(Show::All, Show::Only);
+        let show = get("show").map_or(Show::ALL, |v| Show::read(&v));
         let off = get("offset").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
         let on = |k: &str| get(k).as_deref() == Some("yes");
         Prefs {
@@ -121,12 +120,8 @@ mod app {
         if DEMO.load(Relaxed) {
             return;
         }
-        let show = match p.show {
-            Show::All => "all",
-            Show::Only(s) => s.key(),
-        };
         let yes = |b: bool| if b { "yes" } else { "no" };
-        let mut t = format!("show={show}\noffset={:.1}\n", p.offset);
+        let mut t = format!("show={}\noffset={:.1}\n", p.show.write(), p.offset);
         for (k, v) in [("guess_timing", p.guess), ("start_set", p.start_set), ("hear", p.hear), ("study", p.study), ("update", p.update), ("share", p.share), ("freeze", p.pause)] {
             t += &format!("{k}={}\n", yes(v));
         }
@@ -686,7 +681,7 @@ mod app {
     #[cfg(feature = "dev")]
     fn poke(main: HWND, id: usize) {
         match id {
-            10 => edit(|p| p.show = Show::All),
+            10 => edit(|p| p.show = Show::ALL),
             20 => edit(|p| p.offset += 0.1),
             21 => edit(|p| p.offset -= 0.1),
             22 => edit(|p| p.offset = 0.0),
@@ -703,7 +698,7 @@ mod app {
             40 => act(main, Act::Quit),
             50 => open(main, ""),
             51 => window::close(),
-            _ if (100..100 + Style::ALL.len()).contains(&id) => edit(|p| p.show = Show::Only(Style::ALL[id - 100])),
+            _ if (100..115).contains(&id) => edit(|p| p.show = Show::only(lyricwall::scene::Style::ALL[id - 100])),
             _ => {}
         }
     }
@@ -927,7 +922,7 @@ mod app {
             let mut prefs = load();
             if is_demo {
                 DEMO.store(true, Relaxed);
-                prefs.show = Show::All;
+                prefs.show = Show::ALL;
             }
             if !is_demo {
                 refresh_autostart(&mut prefs);

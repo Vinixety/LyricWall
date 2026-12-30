@@ -52,7 +52,13 @@ fn main() {
         }
         "list" => {
             p.click(Id::Look);
+            [3, 5, 8, 12].iter().for_each(|i| p.click(Id::Choice(*i)).map_or((), |_| ()));
             p.hot = Some(Id::Choice(4));
+        }
+        "one" => {
+            p.click(Id::Look);
+            p.click(Id::Just(15));
+            p.hot = Some(Id::Just(6));
         }
         "hover" => {
             p.hot = Some(Id::Close);
@@ -60,7 +66,7 @@ fn main() {
         }
         _ => {}
     };
-    let note = if kind == "note" { "You have the newest version (2.3.0)." } else { "" };
+    let note = if kind == "note" { "You have the newest version (2.4.0)." } else { "" };
     let (size, px) = lyricwall::window::picture(facts, &cover, &palette, a[2].parse().unwrap(), a[3] == "clear", change, note).expect("no picture");
     std::fs::write(&a[1], px).unwrap();
     println!("{} {}", size[0], size[1]);

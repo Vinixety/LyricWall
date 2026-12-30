@@ -403,13 +403,13 @@ impl View {
         out.extend((0..panel::GROUNDS.len()).map(|i| (Id::Ground(i), panel::GROUNDS[i] == t.ground)));
         let shown = panel::rgb(p.shown());
         out.extend((0..panel::SWATCHES.len()).map(|i| (Id::Swatch(i), panel::SWATCHES[i].1 == shown)));
-        out.extend((0..panel::LOOKS).map(|i| (Id::Choice(i), i == p.chosen())));
+        out.extend((0..panel::LOOKS).flat_map(|i| [(Id::Choice(i), p.chosen(i)), (Id::Just(i), false)]));
         for v in [false, true] {
             out.extend([(Id::Pair(v), t.pair == v), (Id::Gradient(v), t.gradient == v)]);
         }
         out.extend([(Id::Study, p.f.prefs.study), (Id::Album, t.accent.is_none())]);
         let rest = [
-            Id::Small, Id::Close, Id::Look, Id::Earlier, Id::OnTime, Id::Later, Id::Size, Id::Motion, Id::Paste, Id::Own, Id::Tap, Id::Again, Id::Check, Id::Log, Id::Quit,
+            Id::Small, Id::Close, Id::Look, Id::Done, Id::Earlier, Id::OnTime, Id::Later, Id::Size, Id::Motion, Id::Paste, Id::Own, Id::Tap, Id::Again, Id::Check, Id::Log, Id::Quit,
             Id::Thanks(false), Id::Thanks(true), Id::Song(Button::Back), Id::Song(Button::Play), Id::Song(Button::Next),
         ];
         out.extend(rest.map(|i| (i, false)));
@@ -472,13 +472,18 @@ impl View {
             self.item(p, i);
         }
         self.words(p, shown);
-        if self.list > 0.0 {
+        if self.panel.list {
             self.choices(p, &items);
+        } else if self.list > 0.0 {
+            // Just closed, and fading away.
+            let mut open = Panel::new(self.panel.f.clone());
+            open.list = true;
+            self.choices(p, &open.items(&|t, em| p.wide(t, em)));
         }
         if let Some(i) = items.iter().find(|i| Some(i.id) == self.panel.focus) {
             let round = match i.id {
                 Id::Wheel => 99.0,
-                Id::Swatch(_) | Id::Song(_) | Id::Use(_) | Id::Pair(_) | Id::Gradient(_) => 99.0,
+                Id::Swatch(_) | Id::Song(_) | Id::Use(_) | Id::Pair(_) | Id::Gradient(_) | Id::Just(_) | Id::Done => 99.0,
                 _ => 10.0,
             };
             p.frame(grow(i.r, 3.0), round, 2.0, ink);
@@ -585,17 +590,6 @@ impl View {
             }
             p.text(text, at, 12.5, Weight::Normal, if dot.is_some() { Align::Left } else { Align::Middle }, c);
         };
-        // The round box of the checklist.
-        let tick = |x: f32, text: &str| {
-            let at = [x + 11.0, c[1]];
-            p.ring(at, 9.6, 1.3, al(ink, (0.36 + 0.3 * hot) * dim * (1.0 - on)));
-            if on > 0.0 {
-                p.disc(at, 10.4 * (0.55 + 0.45 * on), al(s.block[0], on * dim));
-                let q = |dx: f32, dy: f32| [at[0] + dx * on, at[1] + dy * on];
-                p.line(&[q(-4.4, 0.4), q(-1.4, 3.4), q(4.6, -3.2)], 1.9, al(s.block[1], on * dim));
-            }
-            p.text(text, [x + 32.0, r[1], r[2], r[3]], 13.5, Weight::Normal, Align::Left, al(ink, dim));
-        };
         match i.id {
             Id::Small | Id::Close => {}
             Id::Song(b) => {
@@ -643,11 +637,11 @@ impl View {
                 if what != Tick::Update {
                     p.line(&[[r[0] + 32.0, r[3]], [r[2], r[3]]], 1.0, al(ink, 0.085));
                 }
-                tick(r[0], what.text());
+                self.tick(p, r, what.text(), [hot, on], dim);
             }
             Id::Look => {
                 field(r, 9.0);
-                p.text(panel::look_name(self.panel.chosen()), [r[0] + 14.0, r[1], r[2] - 34.0, r[3]], 13.0, Weight::Normal, Align::Left, ink);
+                p.text(&panel::look_text(self.panel.f.prefs.show), [r[0] + 14.0, r[1], r[2] - 34.0, r[3]], 13.0, Weight::Normal, Align::Left, ink);
                 let (x, y) = (r[2] - 19.0, c[1] + 0.6);
                 p.line(&[[x - 4.6, y - 2.4], [x, y + 2.2], [x + 4.6, y - 2.4]], 1.5, al(ink, 0.7));
             }
@@ -700,7 +694,7 @@ impl View {
             }
             Id::Album => {
                 p.fill([r[0] - 6.0, r[1] + 1.0, r[2] + 6.0, r[3] - 1.0], 8.0, al(ink, 0.055 * hot));
-                tick(r[0], "Take the accent from the album cover");
+                self.tick(p, r, "Take the accent from the album cover", [hot, on], dim);
             }
             Id::Ground(k) => {
                 let g = panel::GROUNDS[k];
@@ -741,7 +735,7 @@ impl View {
                 p.fill([r[0], r[1] + 4.0, r[2], r[3] - 4.0], 7.0, al(ink, 0.08 * hot));
                 p.text(text, [r[0] - 4.0, r[1], r[2] + 4.0, r[3]], panel::SMALL, Weight::Normal, Align::Middle, al(ink, (0.80 + 0.20 * hot) * dim));
             }
-            Id::Choice(_) => {}
+            Id::Choice(_) | Id::Just(_) | Id::Done => {}
         }
     }
 
@@ -758,14 +752,57 @@ impl View {
         }
         p.fill(r, 11.0, al(mix4(s.ground, s.ink, 0.035), k));
         p.frame(r, 11.0, 1.0, al(s.ink, 0.17 * k));
+        for y in panel::RULES.map(|v| v + y) {
+            p.line(&[[r[0] + 14.0, y], [r[2] - 14.0, y]], 1.0, al(s.ink, 0.11 * k));
+        }
+        let (count, soft) = (self.panel.f.prefs.show.count(), al(s.ink, self.soft() * k));
         for i in items {
-            let Id::Choice(n) = i.id else { continue };
             let [hot, on] = self.live.get(&i.id).copied().unwrap_or([0.0; 2]);
             let r = [i.r[0], i.r[1] + y, i.r[2], i.r[3] + y];
-            p.fill(r, 7.0, al(s.ink, 0.085 * hot * (1.0 - on) * k));
-            p.fill(r, 7.0, al(s.block[0], on * k));
-            p.text(panel::look_name(n), [r[0] + 10.0, r[1], r[2] - 8.0, r[3]], 13.0, Weight::Normal, Align::Left, al(mix4(s.ink, s.block[1], on), k));
+            match i.id {
+                Id::Choice(n) => {
+                    // The line lights up as a whole, together with its "only".
+                    let just = self.live.get(&Id::Just(n)).map_or(0.0, |l| l[0]);
+                    let end = if n == 0 { r[2] } else { r[2] + 42.0 };
+                    p.fill([r[0], r[1] + 1.0, end, r[3] - 1.0], 7.0, al(s.ink, 0.06 * hot.max(just) * k));
+                    let text = panel::look(n).map_or("Everything", panel::label);
+                    self.tick(p, [r[0] + 8.0, r[1], r[2] + 8.0, r[3]], text, [hot, on], k);
+                    if n == 0 {
+                        // Some, but not all.
+                        let c = [r[0] + 19.0, (r[1] + r[3]) * 0.5];
+                        p.line(&[[c[0] - 4.2, c[1]], [c[0] + 4.2, c[1]]], 1.9, al(s.ink, 0.75 * (1.0 - on) * k));
+                        p.text(&format!("{count} of {} on", panel::LOOKS - 1), [r[0], r[1], r[2] - 12.0, r[3]], 12.5, Weight::Normal, Align::Right, soft);
+                    }
+                }
+                Id::Just(n) => {
+                    // Comes up while the mouse or the keyboard is on the line.
+                    let near = self.live.get(&Id::Choice(n)).map_or(0.0, |l| l[0]).max(hot).max((self.panel.focus == Some(i.id)) as u8 as f32);
+                    p.fill([r[0] + 2.0, r[1] + 4.0, r[2] - 3.0, r[3] - 4.0], 99.0, al(s.ink, 0.10 * hot * k));
+                    p.text("Only", r, 12.0, Weight::Normal, Align::Middle, al(s.ink, near * (0.72 + 0.28 * hot) * k));
+                }
+                Id::Done => {
+                    p.fill(r, 99.0, al(mix4(s.block[0], s.block[1], 0.12 * hot), k));
+                    p.text("Done", r, 13.0, Weight::Normal, Align::Middle, al(s.block[1], k));
+                }
+                _ => {}
+            }
         }
+        let h = panel::HINT;
+        let text = if count == 1 { "This look stays on. Tick more and they take turns." } else { "The ticked looks take turns, a new one every few lines." };
+        p.text(text, [h[0], h[1] + y, h[2], h[3] + y], 12.0, Weight::Normal, Align::Left, soft);
+    }
+
+    /// A line of a checklist with its round box.
+    fn tick(&self, p: &Pen, r: Rect, text: &str, [hot, on]: [f32; 2], dim: f32) {
+        let s = &self.skin;
+        let at = [r[0] + 11.0, centre(r)[1]];
+        p.ring(at, 9.6, 1.3, al(s.ink, (0.36 + 0.3 * hot) * dim * (1.0 - on)));
+        if on > 0.0 {
+            p.disc(at, 10.4 * (0.55 + 0.45 * on), al(s.block[0], on * dim));
+            let q = |dx: f32, dy: f32| [at[0] + dx * on, at[1] + dy * on];
+            p.line(&[q(-4.4, 0.4), q(-1.4, 3.4), q(4.6, -3.2)], 1.9, al(s.block[1], on * dim));
+        }
+        p.text(text, [r[0] + 32.0, r[1], r[2], r[3]], 13.5, Weight::Normal, Align::Left, al(s.ink, dim));
     }
 
     /// The message at the bottom.

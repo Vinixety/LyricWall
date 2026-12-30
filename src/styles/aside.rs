@@ -519,7 +519,7 @@ impl Sprites for Ghosts<'_> {
 /// fainter than `faint` does not count.
 pub fn taken(quads: &[Quad], v: View, faint: f32) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
-    for q in quads.iter().filter(|q| q.fill == Fill::Text && q.sprite != SHAPE && q.alpha > faint && q.soft < 4.0) {
+    for q in quads.iter().filter(|q| q.fill.is_text() && q.sprite != SHAPE && q.alpha > faint && q.soft < 4.0) {
         let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for p in &q.pos {
             let (x, y) = (p[0] / p[3] * v.w * 0.5, -p[1] / p[3] * v.h * 0.5);

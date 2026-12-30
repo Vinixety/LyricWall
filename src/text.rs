@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::*;
 
 /// Our own fonts: letters, drawings, and what Windows calls them is of no interest.
 fn own(face: Face) -> &'static Ttf {
-    static FONTS: OnceLock<[Ttf; 5]> = OnceLock::new();
+    static FONTS: OnceLock<[Ttf; 6]> = OnceLock::new();
     let all = FONTS.get_or_init(|| {
         [
             &include_bytes!("../assets/LyricWallSans.ttf")[..],
@@ -21,6 +21,7 @@ fn own(face: Face) -> &'static Ttf {
             include_bytes!("../assets/PinyonScript-Latin.ttf"),
             include_bytes!("../assets/Pictures.ttf"),
             include_bytes!("../assets/LyricWallBook.ttf"),
+            include_bytes!("../assets/LyricWallChat.ttf"),
         ]
         .map(|f| Ttf::new(f).expect("our own font"))
     });
@@ -55,6 +56,7 @@ fn similar(f: Face) -> &'static [Font] {
         Face::Serif => &[("Georgia", 700)],
         Face::Script => &[("Segoe Script", 400)],
         Face::Book => &[("Georgia", 400), ("Segoe UI", 400)],
+        Face::Chat => &[("Segoe UI Semibold", 600), ("Segoe UI", 600)],
     }
 }
 

@@ -365,8 +365,8 @@ fn neon(h: f32) -> Palette {
     }
 }
 
-/// Colours for songs without a cover.
-/// A plain picture in the colours of the song, for study mode when there is no cover.
+/// A plain picture in the colours of the song, for study mode and the looks that show the
+/// cover when there is none.
 pub fn stand_in(p: &Palette) -> Image {
     const N: usize = 64;
     let (a, b) = (p.flow[1], p.flow[3]);
@@ -379,6 +379,7 @@ pub fn stand_in(p: &Palette) -> Image {
     Image { w: N, h: N, px }
 }
 
+/// Colours for songs without a cover.
 pub fn invented(seed: u32) -> Palette {
     let h = seed.wrapping_mul(0x9E37_79B9) as f32 / u32::MAX as f32 * std::f32::consts::TAU;
     let px = (0..64 * 64)

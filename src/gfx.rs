@@ -2,7 +2,7 @@
 
 use crate::art::Image;
 use crate::raster::Shape;
-use crate::scene::{self, Face, Fill, Palette, Quad, Sprite, Sprites, Stage, View};
+use crate::scene::{self, Face, Fill, Palette, Quad, Sprite, Sprites, Stage, Today, View, NEVER};
 use crate::sound::Sound;
 use crate::still::Still;
 use crate::study::{self, Pages};
@@ -308,7 +308,7 @@ impl Store {
     }
 
     fn keep(&mut self, key: Key, b: Bitmap, k: f32) -> Option<Rc<Sprite>> {
-        let view = texture(&self.dev, &self.ctx, b.w, b.h, &b.px).ok()?;
+        let view = texture(&self.dev, &self.ctx, [b.w, b.h], DXGI_FORMAT_R8_UNORM, &b.px).ok()?;
         self.next += 1;
         let id = self.next;
         let sprite = Rc::new(Sprite {
@@ -340,14 +340,15 @@ impl Store {
     }
 }
 
-/// Uploads a text image; the GPU makes the smaller versions used for soft blurs.
-fn texture(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, w: usize, h: usize, px: &[u8]) -> Result<ID3D11ShaderResourceView> {
+/// Uploads a picture; the GPU makes the smaller versions, which are used for soft blurs.
+fn texture(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, [w, h]: [usize; 2], format: DXGI_FORMAT, px: &[u8]) -> Result<ID3D11ShaderResourceView> {
+    let row = px.len() / h.max(1);
     let d = D3D11_TEXTURE2D_DESC {
         Width: w as u32,
         Height: h as u32,
         MipLevels: 0,
         ArraySize: 1,
-        Format: DXGI_FORMAT_R8_UNORM,
+        Format: format,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
@@ -358,7 +359,7 @@ fn texture(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, w: usize, h: usize, px
         let mut t = None;
         dev.CreateTexture2D(&d, None, Some(&mut t))?;
         let t: ID3D11Texture2D = t.unwrap();
-        ctx.UpdateSubresource(&t, 0, None, px.as_ptr() as *const c_void, w as u32, 0);
+        ctx.UpdateSubresource(&t, 0, None, px.as_ptr() as *const c_void, row as u32, 0);
         let mut v = None;
         dev.CreateShaderResourceView(&t, None, Some(&mut v))?;
         let v: ID3D11ShaderResourceView = v.unwrap();
@@ -428,6 +429,8 @@ pub struct Renderer {
     cb_room: ID3D11Buffer,
     ps_room: Option<ID3D11PixelShader>,
     desk: Desk,
+    /// The album cover for looks that show it.
+    cover: Option<(u64, ID3D11ShaderResourceView)>,
     blend: ID3D11BlendState,
     /// Lays a picture over another one as strongly as wanted.
     veil: ID3D11BlendState,
@@ -455,6 +458,9 @@ pub struct Frame<'a> {
     pub now: f64,
     pub sound: Sound,
     pub taste: Taste,
+    pub today: &'a Today,
+    /// The album cover and its number.
+    pub cover: Option<(u64, &'a Image)>,
 }
 
 impl Renderer {
@@ -547,6 +553,7 @@ impl Renderer {
                 cb_room: buffer(&dev, std::mem::size_of::<RoomCb>())?,
                 ps_room: None,
                 desk: Desk::default(),
+                cover: None,
                 blend: blend.unwrap(),
                 veil: veil.unwrap(),
                 raster: raster.unwrap(),
@@ -647,7 +654,7 @@ impl Renderer {
         let v = View { w: s.w as f32, h: s.h as f32 };
         self.store.until = Instant::now() + self.patience;
         let (size, lively) = (f.taste.text_size(), f.taste.lively());
-        let mut st = Stage { v, t: f.pos, pal, sp: &mut self.store, sound: f.sound, size, lively, out: Vec::new() };
+        let mut st = Stage { v, t: f.pos, pal, sp: &mut self.store, sound: f.sound, size, lively, today: f.today, out: Vec::new() };
         let back = f.plan.draw(&mut st);
         // Lively: all of it jumps a little to the beat.
         let jump = 1.0 + 0.028 * (lively - 1.0).max(0.0) * f.sound.beat;
@@ -660,19 +667,26 @@ impl Renderer {
         // new texture per frame.
         self.peek = (self.peek + 1) % 4;
         self.store.budget = Some(1);
-        let mut st = Stage { v, t: f.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound: f.sound, size, lively, out: Vec::new() };
+        let mut st = Stage { v, t: f.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound: f.sound, size, lively, today: f.today, out: Vec::new() };
         let back = f.plan.draw(&mut st);
         if f.taste.adlibs {
             f.plan.draw_asides(&mut st, &back);
         }
+        let soon = st.out;
         self.store.budget = None;
+        if let Some((id, img)) = f.cover.filter(|c| self.cover.as_ref().is_none_or(|h| h.0 != c.0)) {
+            if quads.iter().chain(&soon).any(|q| q.fill == Fill::Cover) {
+                let n = img.w.min(img.h).clamp(64, COVER);
+                self.cover = texture(&self.dev, &self.ctx, [n, n], DXGI_FORMAT_R8G8B8A8_UNORM, &square(img, n)).ok().map(|v| (id, v));
+            }
+        }
         let cb = BackCb {
             misc: [(f.clock % 100_000.0) as f32, v.w / v.h, back.fade, back.light],
             flow: back.colours,
             more: [back.edge, back.shade, back.rim, f.sound.beat],
             rim: [pal.trio[0], pal.trio[2]],
             deep: [back.deep[0], back.deep[1], back.deep[2], back.lift],
-            top: [back.top, 0.22 - 0.08 * pal.own - 0.17 * back.light + 0.03 * back.light * pal.own, 0.0, 0.0],
+            top: [back.top, 0.22 - 0.08 * pal.own - 0.17 * back.light + 0.03 * back.light * pal.own, back.even, 0.0],
         };
         unsafe {
             let c = &self.ctx;
@@ -798,14 +812,14 @@ impl Renderer {
         self.furnish(room.tall)?;
         let pal = self.colours(m.now);
         self.store.until = Instant::now() + self.patience;
-        let mut st = Stage { v, t: m.pos, pal, sp: &mut self.store, sound: Sound::default(), size: 1.0, lively: 1.0, out: Vec::new() };
+        let mut st = Stage { v, t: m.pos, pal, sp: &mut self.store, sound: Sound::default(), size: 1.0, lively: 1.0, today: &NEVER, out: Vec::new() };
         study::write(&mut st, m.pages, m.adlibs);
         let quads = st.out;
         // Prepare the next words before they are needed.
         self.peek = (self.peek + 1) % 4;
         self.store.budget = Some(1);
         let sound = Sound::default();
-        study::write(&mut Stage { v, t: m.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound, size: 1.0, lively: 1.0, out: Vec::new() }, m.pages, m.adlibs);
+        study::write(&mut Stage { v, t: m.pos + [0.25, 0.6, 1.1, 1.8][self.peek], pal, sp: &mut self.store, sound, size: 1.0, lively: 1.0, today: &NEVER, out: Vec::new() }, m.pages, m.adlibs);
         self.store.budget = None;
 
         let cut = if room.tall { &TALL } else { &WIDE };
@@ -871,10 +885,16 @@ impl Renderer {
 
     unsafe fn quad(&self, q: &Quad) {
         let (view, size, kind) = match q.fill {
-            Fill::Text => match self.store.items.get(&q.sprite) {
-                Some(t) => (Some(t.view.clone()), t.size, 0.0),
+            Fill::Text | Fill::Shards => match self.store.items.get(&q.sprite) {
+                Some(t) => (Some(t.view.clone()), t.size, if q.fill == Fill::Text { 0.0 } else { 6.0 }),
                 None => return,
             },
+            Fill::Cover => match &self.cover {
+                Some(c) => (Some(c.1.clone()), q.size, 8.0),
+                None => return,
+            },
+            Fill::Card => (None, q.size, 7.0),
+            Fill::Record => (None, q.size, 9.0),
             Fill::Solid => (None, q.size, 1.0),
             Fill::Disc => (None, q.size, 2.0),
             Fill::Round => (None, q.size, 3.0),
@@ -993,8 +1013,16 @@ fn upload(dev: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT, px: &[u8]) ->
 fn square(img: &Image, n: usize) -> Vec<u8> {
     let side = img.w.min(img.h).max(1);
     let (x0, y0) = ((img.w - side) / 2, (img.h - side) / 2);
-    let k = side as f32 / n as f32;
     let mut out = Vec::with_capacity(n * n * 4);
+    if side == n {
+        for y in 0..n {
+            let at = ((y0 + y) * img.w + x0) * 4;
+            out.extend_from_slice(&img.px[at..at + n * 4]);
+        }
+        out.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        return out;
+    }
+    let k = side as f32 / n as f32;
     // Averages when making it smaller, blends when making it larger.
     let taps = (k.ceil() as usize).clamp(1, 4);
     let at = |i: usize, j: usize| ((i as f32 + (j as f32 + 0.5) / taps as f32) * k - 0.5).clamp(0.0, side as f32 - 1.0);

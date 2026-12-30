@@ -337,6 +337,19 @@ mod tests {
     }
 
     #[test]
+    fn messages_can_be_read_in_every_colour() {
+        use crate::styles::chat::{bubble, SUNK};
+        every(|t, p| {
+            let [fill, on] = bubble(&p);
+            assert!(on[3] > 0.99 && fill[3] > 0.99);
+            assert!(contrast(fill, on) >= 2.8, "{t:?}: {:.2} {on:?} on {fill:?}", contrast(fill, on));
+            // Old ones too, although less so.
+            let old = crate::scene::mix4(fill, crate::scene::mix4([0.0, 0.0, 0.0, 1.0], p.deep, p.own), SUNK);
+            assert!(contrast(old, on) >= 1.8, "{t:?}: old {:.2} {on:?} on {old:?}", contrast(old, on));
+        });
+    }
+
+    #[test]
     fn everything_can_be_read_on_every_background() {
         every(|t, p| {
             if p.own < 0.5 {
